@@ -47,6 +47,7 @@ namespace Maro.UILineDrawer
             var root = new VisualElement();
 
             var pointsProp = serializedObject.FindProperty("m_Points");
+            var closedProp = serializedObject.FindProperty("m_Closed");
             var colorProp = serializedObject.FindProperty("m_Color");
             var useGradientProp = serializedObject.FindProperty("m_UseGradient");
             var gradientProp = serializedObject.FindProperty("m_Gradient");
@@ -64,6 +65,7 @@ namespace Maro.UILineDrawer
 
             root.Add(CreateHeader("Path Configuration", 0, 2));
             root.Add(new PropertyField(pointsProp) { tooltip = "The list of points defining the shape of the path." });
+            root.Add(new PropertyField(closedProp) { tooltip = "Connects the final point back to the first point." });
             root.Add(new PropertyField(thicknessProp) { tooltip = "The visual width of the path." });
             root.Add(new PropertyField(subdivisionsProp) { tooltip = "The number of segments between points for smoother curves." });
 
@@ -380,6 +382,8 @@ namespace Maro.UILineDrawer
 
             var spline = _target.Spline;
             if (spline == null || spline.Count < 2) return;
+            float length = _target.Length;
+            if (length <= 0f) return;
 
             if (offsetMode == RaycastOffsetMode.Normalized)
             {
@@ -390,9 +394,6 @@ namespace Maro.UILineDrawer
             }
             else
             {
-                float length = spline.GetLength();
-                if (length <= 0f) return;
-
                 startOffset = Mathf.Max(startOffset, 0f);
                 endOffset = Mathf.Max(endOffset, 0f);
 
@@ -404,18 +405,14 @@ namespace Maro.UILineDrawer
 
             if (offsetMode == RaycastOffsetMode.Fixed)
             {
-                float length = spline.GetLength();
-
                 if (startOffset > 0f)
                 {
-                    float startT = Mathf.Clamp01(startOffset / length);
-                    DrawOffsetGizmo(spline, startT, gizmoSize);
+                    DrawOffsetGizmo(Mathf.Clamp(startOffset, 0f, length), gizmoSize);
                 }
 
                 if (endOffset > 0f)
                 {
-                    float endT = Mathf.Clamp01(1f - (endOffset / length));
-                    DrawOffsetGizmo(spline, endT, gizmoSize);
+                    DrawOffsetGizmo(Mathf.Clamp(length - endOffset, 0f, length), gizmoSize);
                 }
             }
             else
@@ -423,20 +420,20 @@ namespace Maro.UILineDrawer
                 if (startOffset > 0)
                 {
                     float t = Mathf.Clamp01(startOffset);
-                    DrawOffsetGizmo(spline, t, gizmoSize);
+                    DrawOffsetGizmo(t * length, gizmoSize);
                 }
 
                 if (endOffset > 0)
                 {
                     float t = Mathf.Clamp01(1f - endOffset);
-                    DrawOffsetGizmo(spline, t, gizmoSize);
+                    DrawOffsetGizmo(t * length, gizmoSize);
                 }
             }
         }
 
-        private void DrawOffsetGizmo(Spline2D spline, float t, float size)
+        private void DrawOffsetGizmo(float distance, float size)
         {
-            spline.Evaluate(t, out var localPos, out var localNormal);
+            if (!_target.TryGetPointAtDistance(distance, out var localPos, out var localNormal)) return;
             var worldPos = _transform.TransformPoint(new Vector3(localPos.x, localPos.y, 0));
             var worldNormal = _transform.TransformDirection(new Vector3(localNormal.x, localNormal.y, 0));
 

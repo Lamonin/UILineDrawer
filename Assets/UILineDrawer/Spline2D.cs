@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Unity.Mathematics;
 using UnityEngine;
@@ -9,6 +10,7 @@ namespace Maro.UILineDrawer
     /// </summary>
     public class Spline2D
     {
+        private const float MaxSafeCoordinate = 1e9f;
         private List<BezierKnot2D> m_Knots;
 
         private readonly List<BezierCurve2D> m_CachedCurves;
@@ -18,6 +20,9 @@ namespace Maro.UILineDrawer
         private bool m_IsDirty;
         private bool m_IsLengthDirty;
         private bool m_Closed = false;
+
+        internal event Action Changed;
+        internal List<BezierKnot2D> Knots => m_Knots;
 
         public bool Closed
         {
@@ -53,8 +58,34 @@ namespace Maro.UILineDrawer
 
         public void SetKnots(List<BezierKnot2D> knots)
         {
-            m_Knots = knots;
+            if (!ReferenceEquals(knots, m_Knots))
+            {
+                m_Knots.Clear();
+                if (knots != null)
+                {
+                    m_Knots.AddRange(knots);
+                }
+            }
+
             SetDirty();
+        }
+
+        internal void BindKnots(List<BezierKnot2D> knots)
+        {
+            m_Knots = knots ?? new List<BezierKnot2D>();
+            MarkCachesDirty();
+        }
+
+        internal void SetClosedWithoutNotification(bool closed)
+        {
+            if (m_Closed == closed) return;
+            m_Closed = closed;
+            MarkCachesDirty();
+        }
+
+        internal void MarkDirtyWithoutNotification()
+        {
+            MarkCachesDirty();
         }
 
         public void Add(BezierKnot2D knot)
@@ -71,6 +102,7 @@ namespace Maro.UILineDrawer
 
         public void Resize(int newSize)
         {
+            newSize = math.max(0, newSize);
             if (m_Knots.Count == newSize) return;
 
             if (m_Knots.Count > newSize)
@@ -87,6 +119,12 @@ namespace Maro.UILineDrawer
         }
 
         private void SetDirty()
+        {
+            MarkCachesDirty();
+            Changed?.Invoke();
+        }
+
+        private void MarkCachesDirty()
         {
             m_IsDirty = true;
             m_IsLengthDirty = true;
@@ -141,14 +179,21 @@ namespace Maro.UILineDrawer
                 float2 tOut = RotateTangent(startKnot.TangentOut, startKnot.Rotation);
                 float2 tIn = RotateTangent(endKnot.TangentIn, endKnot.Rotation);
 
-                m_CachedCurves.Add(
-                    new BezierCurve2D(
-                        startKnot.Position,
-                        startKnot.Position + tOut,
-                        endKnot.Position + tIn,
-                        endKnot.Position
-                    )
+                var curve = new BezierCurve2D(
+                    startKnot.Position,
+                    startKnot.Position + tOut,
+                    endKnot.Position + tIn,
+                    endKnot.Position
                 );
+
+                if (!IsFinite(curve))
+                {
+                    m_CachedCurves.Clear();
+                    m_IsDirty = false;
+                    return;
+                }
+
+                m_CachedCurves.Add(curve);
             }
 
             m_IsDirty = false;
@@ -213,6 +258,7 @@ namespace Maro.UILineDrawer
         public float GetLength(int resolutionPerCurve = 10)
         {
             EnsureCurveCache();
+            resolutionPerCurve = math.max(1, resolutionPerCurve);
 
             if (m_IsLengthDirty || resolutionPerCurve != m_CachedLengthResolution)
             {
@@ -255,6 +301,8 @@ namespace Maro.UILineDrawer
         public Vector2 GetClosestPoint(Vector2 point, out float normalizedT, int resolution = 10, int iterations = 5)
         {
             EnsureCurveCache();
+            resolution = math.max(1, resolution);
+            iterations = math.max(0, iterations);
 
             if (m_CachedCurves.Count == 0)
             {
@@ -323,6 +371,20 @@ namespace Maro.UILineDrawer
 
             normalizedT = (bestCurveIndex + bestCurveT) / curveCount;
             return bestPos;
+        }
+
+        private static bool IsFinite(BezierCurve2D curve)
+        {
+            return IsSafe(curve.P0)
+                   && IsSafe(curve.P1)
+                   && IsSafe(curve.P2)
+                   && IsSafe(curve.P3);
+        }
+
+        private static bool IsSafe(float2 point)
+        {
+            return math.all(math.isfinite(point))
+                   && math.cmax(math.abs(point)) <= MaxSafeCoordinate;
         }
     }
 }

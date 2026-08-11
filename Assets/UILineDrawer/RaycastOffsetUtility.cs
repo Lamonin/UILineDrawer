@@ -11,17 +11,17 @@ namespace Maro.UILineDrawer
             ref float endOffset
         )
         {
-            raycastExtraThickness = Mathf.Max(raycastExtraThickness, 0f);
+            raycastExtraThickness = SanitizeNonNegative(raycastExtraThickness);
 
             if (offsetMode == RaycastOffsetMode.Normalized)
             {
-                startOffset = Mathf.Clamp01(startOffset);
-                endOffset = Mathf.Clamp01(endOffset);
+                startOffset = Mathf.Clamp01(SanitizeFinite(startOffset));
+                endOffset = Mathf.Clamp01(SanitizeFinite(endOffset));
             }
             else
             {
-                startOffset = Mathf.Max(startOffset, 0f);
-                endOffset = Mathf.Max(endOffset, 0f);
+                startOffset = SanitizeNonNegative(startOffset);
+                endOffset = SanitizeNonNegative(endOffset);
             }
         }
 
@@ -33,7 +33,7 @@ namespace Maro.UILineDrawer
             ref float endOffset
         )
         {
-            if (fromMode == toMode || length <= 0f)
+            if (fromMode == toMode || !float.IsFinite(length) || length <= 0f)
             {
                 return;
             }
@@ -88,6 +88,59 @@ namespace Maro.UILineDrawer
 
             return distanceAlongLine >= clampedStartOffset
                    && distanceAlongLine <= (totalLength - clampedEndOffset);
+        }
+
+        public static bool TryGetDistanceRange(
+            RaycastOffsetMode offsetMode,
+            float startOffset,
+            float endOffset,
+            float totalLength,
+            out float minDistance,
+            out float maxDistance
+        )
+        {
+            minDistance = 0f;
+            maxDistance = 0f;
+
+            if (!float.IsFinite(totalLength) || totalLength <= 0f)
+            {
+                return false;
+            }
+
+            if (offsetMode == RaycastOffsetMode.Normalized)
+            {
+                startOffset = Mathf.Clamp01(SanitizeFinite(startOffset));
+                endOffset = Mathf.Clamp01(SanitizeFinite(endOffset));
+                if (startOffset + endOffset >= 1f)
+                {
+                    return false;
+                }
+
+                minDistance = startOffset * totalLength;
+                maxDistance = (1f - endOffset) * totalLength;
+                return true;
+            }
+
+            startOffset = Mathf.Clamp(SanitizeNonNegative(startOffset), 0f, totalLength);
+            endOffset = Mathf.Clamp(SanitizeNonNegative(endOffset), 0f, totalLength);
+            if (startOffset + endOffset >= totalLength)
+            {
+                return false;
+            }
+
+            minDistance = startOffset;
+            maxDistance = totalLength - endOffset;
+            return true;
+        }
+
+        private static float SanitizeNonNegative(float value)
+        {
+            return Mathf.Max(SanitizeFinite(value), 0f);
+        }
+
+        private static float SanitizeFinite(float value)
+        {
+            return float.IsFinite(value) ? value : 0f;
         }
     }
 }

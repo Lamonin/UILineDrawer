@@ -1,0 +1,23 @@
+{
+    "name": "Maro.UILineDrawer.Editor.Tests",
+    "rootNamespace": "Maro.UILineDrawer.Tests",
+    "references": [
+        "GUID:63e5c9efca8a5c943b4c4dc03f75b6bc",
+        "GUID:3d5ddec8bbc9271469770480f660064e",
+        "GUID:d8b63aba1907145bea998dd612889d6b"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false,
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}

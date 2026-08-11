@@ -1,0 +1,20 @@
+{
+    "name": "Maro.UILineDrawer.Tests",
+    "rootNamespace": "Maro.UILineDrawer.Tests",
+    "references": [
+        "GUID:63e5c9efca8a5c943b4c4dc03f75b6bc",
+        "GUID:d8b63aba1907145bea998dd612889d6b"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false,
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}
