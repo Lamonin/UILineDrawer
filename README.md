@@ -71,7 +71,7 @@ Make sure it installed via the Package Manager if they not installed automatical
 ## Installation
 
 ```
-https://github.com/Lamonin/UILineDrawer.git?path=/Assets/UILineDrawer/#0.3.2
+https://github.com/Lamonin/UILineDrawer.git?path=/Assets/UILineDrawer#0.5.0
 ```
 
 1. Open **Window** → **Package Manager**.
@@ -105,16 +105,18 @@ public class LineController : MonoBehaviour
 
     void Start()
     {
-        lineDrawer.AddPoint(new Vector2(-50, 0));
+        lineDrawer.AddPoint(new BezierKnot2D(new float2(-50, 0)));
 
         lineDrawer.AddPoint(
-            position: new Vector2(0, 50),
-            tangentIn: new Vector2(-25, 0),
-            tangentOut: new Vector2(25, 0),
-            rotation: 0
+            new BezierKnot2D(
+                new float2(0, 50),
+                new float2(-25, 0),
+                new float2(25, 0),
+                0
+            )
         );
 
-        lineDrawer.AddPoint(new Vector2(50, 0));
+        lineDrawer.AddPoint(new BezierKnot2D(new float2(50, 0)));
 
         lineDrawer.Thickness = 10f;
         lineDrawer.color = Color.red;
@@ -129,6 +131,7 @@ public class LineController : MonoBehaviour
 | Property                       | Description                                                                          |
 | ------------------------------ | ------------------------------------------------------------------------------------ |
 | **Points**                     | Control points defining the spline curve.                                            |
+| **Closed**                     | Connects the final point back to the first point.                                     |
 | **Thickness**                  | Visual width of the line.                                                            |
 | **Sprite**                     | Optional sprite texture used for the line.                                           |
 | **Tiling**                     | Controls texture repetition along the line path.                                     |
