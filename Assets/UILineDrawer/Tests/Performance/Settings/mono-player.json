@@ -1,0 +1,4 @@
+{
+    "scriptingBackend": "Mono2x",
+    "playerGraphicsAPI": "Direct3D11"
+}
