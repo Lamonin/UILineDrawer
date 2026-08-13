@@ -12,7 +12,7 @@ namespace Maro.UILineDrawer.Tests
     public sealed class UILineDrawerLifecycleContractTests
     {
         private GameObject _canvasObject;
-        private UILineDrawer _line;
+        private LifecycleTestLine _line;
 
         [UnitySetUp]
         public IEnumerator SetUp()
@@ -22,7 +22,7 @@ namespace Maro.UILineDrawer.Tests
 
             var lineObject = new GameObject("UILineDrawer PlayMode Test Line", typeof(RectTransform), typeof(CanvasRenderer));
             lineObject.transform.SetParent(_canvasObject.transform, false);
-            _line = lineObject.AddComponent<UILineDrawer>();
+            _line = lineObject.AddComponent<LifecycleTestLine>();
             _line.RaycastStartOffset = 0f;
             _line.RaycastEndOffset = 0f;
             yield return null;
@@ -59,6 +59,33 @@ namespace Maro.UILineDrawer.Tests
             Canvas.ForceUpdateCanvases();
 
             Assert.That(_line.rectTransform.sizeDelta.x, Is.GreaterThan(initialWidth + 80f));
+        }
+
+        [UnityTest]
+        [Category("Regression")]
+        public IEnumerator RepeatedMutations_AreCoalescedBeforeCanvasRebuild()
+        {
+            _line.UpdatePoints(
+                new[]
+                {
+                    new BezierKnot2D(new float2(0f, 0f)),
+                    new BezierKnot2D(new float2(10f, 0f))
+                }
+            );
+            Canvas.ForceUpdateCanvases();
+            int initialRevision = _line.GeometryRevision;
+
+            _line.UpdatePoint(1, new BezierKnot2D(new float2(20f, 0f)));
+            _line.UpdatePoint(1, new BezierKnot2D(new float2(40f, 0f)));
+            _line.UpdatePoint(1, new BezierKnot2D(new float2(100f, 0f)));
+
+            Assert.That(_line.GeometryRevision, Is.EqualTo(initialRevision));
+
+            Canvas.ForceUpdateCanvases();
+
+            Assert.That(_line.GeometryRevision, Is.EqualTo(initialRevision + 1));
+            Assert.That(_line.rectTransform.sizeDelta.x, Is.GreaterThan(100f));
+            yield return null;
         }
 
         [UnityTest]
@@ -111,5 +138,10 @@ namespace Maro.UILineDrawer.Tests
             Assert.That(_line.Length, Is.GreaterThan(initialLength + 100f));
             Assert.That(_line.rectTransform.sizeDelta.x, Is.GreaterThan(100f));
         }
+    }
+
+    public sealed class LifecycleTestLine : UILineDrawer
+    {
+        public int GeometryRevision => GeometryCacheRevision;
     }
 }

@@ -67,6 +67,46 @@ namespace Maro.UILineDrawer.PerformanceTests
             }
         }
 
+        [Test, Performance]
+        [TestCase(8)]
+        [TestCase(32)]
+        public void RepeatedUpdatePointsAndPopulateMesh_Coalesced(int knotCount)
+        {
+            const int mutationsPerRebuild = 4;
+            List<BezierKnot2D> knots = PerformanceData.Wave(knotCount);
+            GameObject lineObject = CreateLine(knots, out PerformanceTestLine line);
+            int changedIndex = knotCount / 2;
+            BezierKnot2D changedKnot = knots[changedIndex];
+            float baseY = changedKnot.Position.y;
+            bool phase = false;
+
+            try
+            {
+                using (var vertexHelper = new VertexHelper())
+                {
+                    line.Populate(vertexHelper);
+
+                    Measure.Method(() =>
+                        {
+                            phase = !phase;
+                            float direction = phase ? 1f : -1f;
+                            for (int mutation = 0; mutation < mutationsPerRebuild; mutation++)
+                            {
+                                changedKnot.Position.y = baseY + direction * (mutation + 1) * 0.25f;
+                                line.UpdatePoint(changedIndex, changedKnot);
+                            }
+
+                            line.Populate(vertexHelper);
+                        }
+                    ).WarmupCount(5).MeasurementCount(20).IterationsPerMeasurement(100).GC().Run();
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(lineObject);
+            }
+        }
+
         private static GameObject CreateLine(int knotCount, out PerformanceTestLine line)
         {
             return CreateLine(PerformanceData.Wave(knotCount), out line);

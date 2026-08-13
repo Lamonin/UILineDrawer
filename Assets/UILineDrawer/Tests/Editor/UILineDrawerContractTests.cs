@@ -219,6 +219,32 @@ namespace Maro.UILineDrawer.Tests
 
         [Test]
         [Category("Regression")]
+        public void RepeatedMutations_AreCoalescedUntilGeometryIsConsumed()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            {
+                List<BezierKnot2D> knots = TestData.Wave(8);
+                fixture.Line.UpdatePoints(knots);
+                fixture.BuildGeometry();
+                int initialRevision = fixture.Line.GeometryRevision;
+                BezierKnot2D changedKnot = knots[4];
+
+                for (int i = 0; i < 3; i++)
+                {
+                    changedKnot.Position.y += 1f;
+                    fixture.Line.UpdatePoint(4, changedKnot);
+                }
+
+                Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(initialRevision));
+
+                fixture.BuildGeometry();
+
+                Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(initialRevision + 1));
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
         public void ClosedLine_EmitsJoinedSeamAndRaycastsClosingSegment()
         {
             using (var fixture = new UILineDrawerFixture())

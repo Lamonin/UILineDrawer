@@ -20,6 +20,10 @@ namespace Maro.UILineDrawer
         private const float MinMiterDot = 0.01f;
         private const float RectWriteEpsilon = 0.001f;
 
+        private static readonly List<UILineDrawer> s_BoundsRefreshQueue = new List<UILineDrawer>();
+        private static readonly Canvas.WillRenderCanvases s_FlushBoundsRefreshQueue = FlushBoundsRefreshQueue;
+        private static bool s_IsBoundsRefreshScheduled;
+
         [SerializeField]
         private List<BezierKnot2D> m_Points = new List<BezierKnot2D>()
         {
@@ -64,7 +68,7 @@ namespace Maro.UILineDrawer
         private readonly SplinePolylineCache _polyline = new SplinePolylineCache();
         private bool _isGeometryDirty = true;
         private bool _isBoundsDirty = true;
-        private bool _isRefreshingBounds;
+        private bool _isBoundsRefreshQueued;
         private bool _isSplineSubscribed;
 
 #if UNITY_EDITOR
@@ -267,6 +271,12 @@ namespace Maro.UILineDrawer
             InvalidateGeometry();
         }
 
+        protected override void OnDisable()
+        {
+            CancelQueuedBoundsRefresh();
+            base.OnDisable();
+        }
+
         protected override void OnDestroy()
         {
             if (_isSplineSubscribed)
@@ -387,41 +397,68 @@ namespace Maro.UILineDrawer
             _isGeometryDirty = true;
             _isBoundsDirty = true;
             SetVerticesDirty();
-            RefreshBoundsImmediately();
+            QueueBoundsRefresh();
         }
 
         private void InvalidateBounds()
         {
             _isBoundsDirty = true;
-            RefreshBoundsImmediately();
+            QueueBoundsRefresh();
         }
 
-        private void RefreshBoundsImmediately()
+        private void QueueBoundsRefresh()
         {
-            if (!isActiveAndEnabled || _isRefreshingBounds) return;
+            if (!isActiveAndEnabled || _isBoundsRefreshQueued) return;
+
+            _isBoundsRefreshQueued = true;
+            s_BoundsRefreshQueue.Add(this);
+            if (s_IsBoundsRefreshScheduled) return;
+
+            s_IsBoundsRefreshScheduled = true;
+            Canvas.preWillRenderCanvases += s_FlushBoundsRefreshQueue;
+        }
+
+        private void CancelQueuedBoundsRefresh()
+        {
+            if (!_isBoundsRefreshQueued) return;
+
+            _isBoundsRefreshQueued = false;
+            s_BoundsRefreshQueue.Remove(this);
+            if (!s_IsBoundsRefreshScheduled || s_BoundsRefreshQueue.Count > 0) return;
+
+            Canvas.preWillRenderCanvases -= s_FlushBoundsRefreshQueue;
+            s_IsBoundsRefreshScheduled = false;
+        }
+
+        private static void FlushBoundsRefreshQueue()
+        {
+            Canvas.preWillRenderCanvases -= s_FlushBoundsRefreshQueue;
+            s_IsBoundsRefreshScheduled = false;
+
+            int queuedCount = s_BoundsRefreshQueue.Count;
+            for (int i = 0; i < queuedCount; i++)
+            {
+                UILineDrawer line = s_BoundsRefreshQueue[i];
+                if (line == null) continue;
+
+                line._isBoundsRefreshQueued = false;
+                line.RefreshBoundsBeforeCanvasRebuild();
+            }
+
+            s_BoundsRefreshQueue.RemoveRange(0, queuedCount);
+        }
+
+        private void RefreshBoundsBeforeCanvasRebuild()
+        {
+            if (!isActiveAndEnabled || (!_isGeometryDirty && !_isBoundsDirty)) return;
 #if UNITY_EDITOR
-            // RectTransform setters dispatch OnRectTransformDimensionsChange. Unity forbids that
-            // dispatch while OnValidate is running, so Update/public queries consume the dirty flag later.
-            if (_isInsideOnValidate) return;
+            if (_isInsideOnValidate)
+            {
+                QueueBoundsRefresh();
+                return;
+            }
 #endif
-
-            _isRefreshingBounds = true;
-            try
-            {
-                EnsureBounds();
-            }
-            finally
-            {
-                _isRefreshingBounds = false;
-            }
-        }
-
-        private void Update()
-        {
-            if (_isGeometryDirty || _isBoundsDirty)
-            {
-                EnsureBounds();
-            }
+            EnsureBounds();
         }
 
         private void RecalculateBounds()
