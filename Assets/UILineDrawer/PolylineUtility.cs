@@ -285,6 +285,7 @@ namespace Maro.UILineDrawer
     {
         public readonly List<float2> Points = new List<float2>();
         public readonly List<float> CumulativeLengths = new List<float>();
+        private readonly List<float> _uniformArcLengthLookup = new List<float>();
 
         public float TotalLength { get; private set; }
         public bool IsClosed { get; private set; }
@@ -294,10 +295,30 @@ namespace Maro.UILineDrawer
                                && CumulativeLengths.Count == Points.Count
                                && TotalLength > 0f;
 
-        public void Rebuild(Spline2D spline, int subdivisions, float minSegmentLengthSq)
+        public void Rebuild(
+            Spline2D spline,
+            LineSamplingMode samplingMode,
+            int subdivisions,
+            int uniformSegmentsPerCurve,
+            UniformDistribution uniformDistribution,
+            float minSegmentLengthSq)
         {
-            BezierUtility.GenerateOptimizedSplinePoints(spline, Points, subdivisions);
-            PolylineUtility.CollapseDegeneratePoints(Points, minSegmentLengthSq);
+            if (samplingMode == LineSamplingMode.Uniform)
+            {
+                BezierUtility.GenerateUniformSplinePoints(
+                    spline,
+                    Points,
+                    _uniformArcLengthLookup,
+                    uniformSegmentsPerCurve,
+                    uniformDistribution
+                );
+            }
+            else
+            {
+                BezierUtility.GenerateOptimizedSplinePoints(spline, Points, subdivisions);
+                PolylineUtility.CollapseDegeneratePoints(Points, minSegmentLengthSq);
+            }
+
             TotalLength = PolylineUtility.RebuildLengthCache(Points, CumulativeLengths);
             IsClosed = spline.Closed
                        && Points.Count >= 3

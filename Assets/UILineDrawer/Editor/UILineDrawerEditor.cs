@@ -55,7 +55,10 @@ namespace Maro.UILineDrawer
             var tilingProp = serializedObject.FindProperty("m_Tiling");
             var materialProp = serializedObject.FindProperty("m_Material");
             var thicknessProp = serializedObject.FindProperty("m_Thickness");
+            var samplingModeProp = serializedObject.FindProperty("m_SamplingMode");
             var subdivisionsProp = serializedObject.FindProperty("m_Subdivisions");
+            var uniformSegmentsPerCurveProp = serializedObject.FindProperty("m_UniformSegmentsPerCurve");
+            var uniformDistributionProp = serializedObject.FindProperty("m_UniformDistribution");
             var raycastTargetProp = serializedObject.FindProperty("m_RaycastTarget");
             var maskableProp = serializedObject.FindProperty("m_Maskable");
             var raycastExtraThicknessProp = serializedObject.FindProperty("m_RaycastExtraThickness");
@@ -67,7 +70,35 @@ namespace Maro.UILineDrawer
             root.Add(new PropertyField(pointsProp) { tooltip = "The list of points defining the shape of the path." });
             root.Add(new PropertyField(closedProp) { tooltip = "Connects the final point back to the first point." });
             root.Add(new PropertyField(thicknessProp) { tooltip = "The visual width of the path." });
-            root.Add(new PropertyField(subdivisionsProp) { tooltip = "The number of segments between points for smoother curves." });
+
+            var samplingModeField = new PropertyField(samplingModeProp)
+            {
+                label = "Sampling Mode",
+                tooltip = "Adaptive minimizes geometry for mostly static lines. Uniform keeps a fixed, stable sample topology for animated textured or gradient lines."
+            };
+            var adaptiveQualityField = new PropertyField(subdivisionsProp)
+            {
+                label = "Adaptive Quality",
+                tooltip = "Controls the error tolerance used to adaptively flatten each curve."
+            };
+            var uniformSegmentsField = new PropertyField(uniformSegmentsPerCurveProp)
+            {
+                label = "Uniform Segments Per Curve",
+                tooltip = "Fixed number of segments emitted for every Bezier curve."
+            };
+            var uniformDistributionField = new PropertyField(uniformDistributionProp)
+            {
+                label = "Uniform Distribution",
+                tooltip = "Parametric is faster and keeps vertex identity stable during animation. Arc Length produces more evenly spaced centerline points."
+            };
+
+            root.Add(samplingModeField);
+            root.Add(adaptiveQualityField);
+            root.Add(uniformSegmentsField);
+            root.Add(uniformDistributionField);
+
+            UpdateSamplingModeControls();
+            root.TrackPropertyValue(samplingModeProp, _ => UpdateSamplingModeControls());
 
             root.Add(CreateHeader("Appearance", 4, 2));
 
@@ -273,6 +304,14 @@ namespace Maro.UILineDrawer
             void ToggleRaycastOptions(bool isEnabled)
             {
                 raycastOptionsContainer.style.display = isEnabled ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+
+            void UpdateSamplingModeControls()
+            {
+                bool isUniform = samplingModeProp.intValue == (int)LineSamplingMode.Uniform;
+                adaptiveQualityField.style.display = isUniform ? DisplayStyle.None : DisplayStyle.Flex;
+                uniformSegmentsField.style.display = isUniform ? DisplayStyle.Flex : DisplayStyle.None;
+                uniformDistributionField.style.display = isUniform ? DisplayStyle.Flex : DisplayStyle.None;
             }
 
             void UpdateRaycastOffsetControls()

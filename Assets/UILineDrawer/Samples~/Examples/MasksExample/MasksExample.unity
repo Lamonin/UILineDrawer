@@ -512,6 +512,8 @@ MonoBehaviour:
   m_RaycastStartOffset: 0
   m_RaycastEndOffset: 0
   m_Subdivisions: 3
+  m_SamplingMode: 0
+  m_UniformSegmentsPerCurve: 16
 --- !u!222 &597727676
 CanvasRenderer:
   m_ObjectHideFlags: 0
@@ -902,6 +904,8 @@ MonoBehaviour:
   m_RaycastStartOffset: 0
   m_RaycastEndOffset: 0
   m_Subdivisions: 3
+  m_SamplingMode: 1
+  m_UniformSegmentsPerCurve: 16
 --- !u!222 &1191458873
 CanvasRenderer:
   m_ObjectHideFlags: 0
@@ -1227,6 +1231,8 @@ MonoBehaviour:
   m_RaycastStartOffset: 0
   m_RaycastEndOffset: 0
   m_Subdivisions: 3
+  m_SamplingMode: 1
+  m_UniformSegmentsPerCurve: 16
 --- !u!222 &1330260694
 CanvasRenderer:
   m_ObjectHideFlags: 0

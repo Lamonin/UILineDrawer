@@ -10,6 +10,9 @@ namespace Maro.UILineDrawer
         private const int MaxRecursionDepth = 16;
         private const float BaseTolerance = 2f;
         private const float MinChordLengthSq = 1e-6f;
+        private const int MinUniformLookupSegments = 16;
+        private const int MaxUniformLookupSegments = 1024;
+        private const int UniformLookupMultiplier = 4;
         internal const int MaxPolylinePoints = 32000;
 
         /// <summary>
@@ -53,6 +56,252 @@ namespace Maro.UILineDrawer
                         buffer, curve.P0, curve.P1, curve.P2, curve.P3, toleranceSq, 0, maxDepth
                     );
                 }
+            }
+        }
+
+        /// <summary>
+        /// Populates the provided buffer with a fixed number of segments for every Bezier curve.
+        /// </summary>
+        internal static void GenerateUniformSplinePoints(
+            Spline2D spline,
+            List<float2> buffer,
+            List<float> arcLengthLookup,
+            int segmentsPerCurve,
+            UniformDistribution distribution)
+        {
+            buffer.Clear();
+            arcLengthLookup.Clear();
+
+            int curveCount = spline.GetCurveCount();
+            if (curveCount == 0 || curveCount >= MaxPolylinePoints) return;
+
+            segmentsPerCurve = math.max(1, segmentsPerCurve);
+            int budgetedSegmentsPerCurve = math.max(1, (MaxPolylinePoints - 1) / curveCount);
+            int effectiveSegmentsPerCurve = math.min(segmentsPerCurve, budgetedSegmentsPerCurve);
+            int outputPointCount = (curveCount * effectiveSegmentsPerCurve) + 1;
+            if (buffer.Capacity < outputPointCount)
+            {
+                buffer.Capacity = outputPointCount;
+            }
+
+            if (distribution == UniformDistribution.ArcLength)
+            {
+                GenerateArcLengthUniformSplinePoints(
+                    spline,
+                    buffer,
+                    arcLengthLookup,
+                    curveCount,
+                    effectiveSegmentsPerCurve
+                );
+                return;
+            }
+
+            GenerateParametricUniformSplinePoints(
+                spline,
+                buffer,
+                curveCount,
+                effectiveSegmentsPerCurve
+            );
+        }
+
+        private static void GenerateParametricUniformSplinePoints(
+            Spline2D spline,
+            List<float2> buffer,
+            int curveCount,
+            int segmentsPerCurve)
+        {
+            for (int curveIndex = 0; curveIndex < curveCount; curveIndex++)
+            {
+                BezierCurve2D curve = spline.GetCurve(curveIndex);
+                if (curveIndex == 0)
+                {
+                    if (!IsFinite(curve.P0))
+                    {
+                        buffer.Clear();
+                        return;
+                    }
+
+                    buffer.Add(curve.P0);
+                }
+
+                var sampler = new CubicForwardDifference(curve, segmentsPerCurve);
+                for (int segmentIndex = 1; segmentIndex <= segmentsPerCurve; segmentIndex++)
+                {
+                    float2 sample = sampler.Advance();
+                    if (segmentIndex == segmentsPerCurve)
+                    {
+                        sample = curve.P3;
+                    }
+
+                    if (!IsFinite(sample))
+                    {
+                        buffer.Clear();
+                        return;
+                    }
+
+                    buffer.Add(sample);
+                }
+            }
+        }
+
+        private static void GenerateArcLengthUniformSplinePoints(
+            Spline2D spline,
+            List<float2> buffer,
+            List<float> arcLengthLookup,
+            int curveCount,
+            int segmentsPerCurve)
+        {
+            int lookupSegments = CalculateUniformLookupSegments(segmentsPerCurve);
+            int lookupPointCount = lookupSegments + 1;
+            if (arcLengthLookup.Capacity < lookupPointCount)
+            {
+                arcLengthLookup.Capacity = lookupPointCount;
+            }
+
+            for (int curveIndex = 0; curveIndex < curveCount; curveIndex++)
+            {
+                BezierCurve2D curve = spline.GetCurve(curveIndex);
+                if (curveIndex == 0)
+                {
+                    if (!IsFinite(curve.P0))
+                    {
+                        buffer.Clear();
+                        return;
+                    }
+
+                    buffer.Add(curve.P0);
+                }
+
+                arcLengthLookup.Clear();
+                arcLengthLookup.Add(0f);
+
+                double cumulativeLength = 0d;
+                float2 previous = curve.P0;
+                var sampler = new CubicForwardDifference(curve, lookupSegments);
+                for (int lookupIndex = 1; lookupIndex <= lookupSegments; lookupIndex++)
+                {
+                    float2 current = sampler.Advance();
+                    if (lookupIndex == lookupSegments)
+                    {
+                        current = curve.P3;
+                    }
+
+                    double segmentLength = math.distance(previous, current);
+                    cumulativeLength += segmentLength;
+                    if (!double.IsFinite(cumulativeLength) || cumulativeLength > float.MaxValue)
+                    {
+                        buffer.Clear();
+                        arcLengthLookup.Clear();
+                        return;
+                    }
+
+                    arcLengthLookup.Add((float)cumulativeLength);
+                    previous = current;
+                }
+
+                float curveLength = arcLengthLookup[lookupSegments];
+                int upperLookupIndex = 1;
+                for (int segmentIndex = 1; segmentIndex <= segmentsPerCurve; segmentIndex++)
+                {
+                    if (segmentIndex == segmentsPerCurve)
+                    {
+                        buffer.Add(curve.P3);
+                        continue;
+                    }
+
+                    float uniformT = segmentIndex / (float)segmentsPerCurve;
+                    float sampleT = uniformT;
+                    if (curveLength > 0f)
+                    {
+                        float targetLength = curveLength * uniformT;
+                        while (upperLookupIndex < lookupSegments
+                               && arcLengthLookup[upperLookupIndex] < targetLength)
+                        {
+                            upperLookupIndex++;
+                        }
+
+                        int lowerLookupIndex = upperLookupIndex - 1;
+                        float lowerLength = arcLengthLookup[lowerLookupIndex];
+                        float upperLength = arcLengthLookup[upperLookupIndex];
+                        float intervalLength = upperLength - lowerLength;
+                        float intervalT = intervalLength > 0f
+                            ? math.saturate((targetLength - lowerLength) / intervalLength)
+                            : 0f;
+                        sampleT = (lowerLookupIndex + intervalT) / lookupSegments;
+                    }
+
+                    float2 sample = sampler.Evaluate(sampleT);
+                    if (!IsFinite(sample))
+                    {
+                        buffer.Clear();
+                        arcLengthLookup.Clear();
+                        return;
+                    }
+
+                    buffer.Add(sample);
+                }
+            }
+        }
+
+        private static int CalculateUniformLookupSegments(int segmentsPerCurve)
+        {
+            long scaledSegments = (long)segmentsPerCurve * UniformLookupMultiplier;
+            return (int)Math.Min(
+                MaxUniformLookupSegments,
+                Math.Max(MinUniformLookupSegments, scaledSegments)
+            );
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsFinite(float2 point)
+        {
+            return math.all(math.isfinite(point));
+        }
+
+        private struct CubicForwardDifference
+        {
+            private readonly float2 _origin;
+            private readonly float2 _coefficientA;
+            private readonly float2 _coefficientB;
+            private readonly float2 _coefficientC;
+            private float2 _current;
+            private float2 _firstDifference;
+            private float2 _secondDifference;
+            private readonly float2 _thirdDifference;
+
+            public CubicForwardDifference(BezierCurve2D curve, int segments)
+            {
+                _origin = curve.P0;
+                _coefficientA = -curve.P0 + (3f * curve.P1) - (3f * curve.P2) + curve.P3;
+                _coefficientB = (3f * curve.P0) - (6f * curve.P1) + (3f * curve.P2);
+                _coefficientC = 3f * (curve.P1 - curve.P0);
+
+                float step = 1f / segments;
+                float stepSquared = step * step;
+                float stepCubed = stepSquared * step;
+                _current = curve.P0;
+                _firstDifference = (_coefficientA * stepCubed)
+                                   + (_coefficientB * stepSquared)
+                                   + (_coefficientC * step);
+                _secondDifference = (6f * _coefficientA * stepCubed)
+                                    + (2f * _coefficientB * stepSquared);
+                _thirdDifference = 6f * _coefficientA * stepCubed;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public float2 Advance()
+            {
+                _current += _firstDifference;
+                _firstDifference += _secondDifference;
+                _secondDifference += _thirdDifference;
+                return _current;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public float2 Evaluate(float t)
+            {
+                t = math.saturate(t);
+                return (((_coefficientA * t) + _coefficientB) * t + _coefficientC) * t + _origin;
             }
         }
 

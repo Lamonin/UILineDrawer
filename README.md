@@ -54,6 +54,8 @@ UILineDrawer was created to solve this limitation.
 
 - **Gradient Support**: per-line gradient mode in addition to solid color.
 
+- **Two Sampling Modes**: adaptive geometry for efficient static lines, or fixed-topology uniform sampling for animated lines with gradients and textures.
+
 - **[Experimental] Material Support**: this is not necessary for my use cases, so this functionality has not been tested.
 
 ---
@@ -133,12 +135,15 @@ public class LineController : MonoBehaviour
 | **Points**                     | Control points defining the spline curve.                                            |
 | **Closed**                     | Connects the final point back to the first point.                                     |
 | **Thickness**                  | Visual width of the line.                                                            |
+| **Sampling Mode**              | `Adaptive` minimizes geometry; `Uniform` keeps a stable, fixed sample topology.       |
+| **Adaptive Quality**           | Curve accuracy used by `Adaptive` sampling.                                          |
+| **Uniform Segments Per Curve** | Fixed segment count per Bezier curve in `Uniform` mode. Defaults to 8.                |
+| **Uniform Distribution**       | `Parametric` favors animation speed; `Arc Length` favors equal spatial intervals.     |
 | **Sprite**                     | Optional sprite texture used for the line.                                           |
 | **Tiling**                     | Controls texture repetition along the line path.                                     |
 | **Use Gradient / Gradient**    | Enables gradient coloring along the full line length.                                |
 | **Raycast Extra Thickness**    | Adds invisible padding to improve clickability of thin lines.                        |
 | **Raycast Start / End Offset** | Excludes interaction near the start or end of the line (useful for fades).           |
-| **Subdivisions**               | Curve resolution. Higher values produce smoother lines at the cost of more vertices. |
 
 ---
 
@@ -148,7 +153,7 @@ public class LineController : MonoBehaviour
 
 - **2D UI Space Only**: the component is designed specifically for the Canvas (XY plane).
 
-- **Performance Trade-off**: implementation prioritizes visual quality, mask and raycast support over maximum performance, using polygons efficiently to achieve clean and smooth line rendering. Perfect for mostly static lines.
+- **Performance Trade-off**: `Adaptive` uses fewer vertices and suits mostly static or solid-color lines. `Uniform` uses a predictable vertex count. Its default `Parametric` distribution favors animated textures and gradients; `Arc Length` adds sampling work to produce more even spatial intervals.
 
 ---
 

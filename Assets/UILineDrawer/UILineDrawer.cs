@@ -12,6 +12,9 @@ namespace Maro.UILineDrawer
     {
         private const int MinSubdivisions = 1;
         private const int MaxSubdivisions = 9;
+        private const int MinUniformSegmentsPerCurve = 1;
+        private const int MaxUniformSegmentsPerCurve = 256;
+        private const int DefaultUniformSegmentsPerCurve = 8;
         private const float MinThickness = 0.1f;
         private const float MiterLimit = 1.0f;
         private const float MinTiling = 0.01f;
@@ -64,6 +67,15 @@ namespace Maro.UILineDrawer
         [SerializeField]
         private int m_Subdivisions = MinSubdivisions;
 
+        [SerializeField]
+        private LineSamplingMode m_SamplingMode = LineSamplingMode.Adaptive;
+
+        [SerializeField]
+        private int m_UniformSegmentsPerCurve = DefaultUniformSegmentsPerCurve;
+
+        [SerializeField]
+        private UniformDistribution m_UniformDistribution = UniformDistribution.Parametric;
+
         private readonly Spline2D _spline = new Spline2D();
         private readonly SplinePolylineCache _polyline = new SplinePolylineCache();
         private bool _isGeometryDirty = true;
@@ -104,7 +116,7 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Gets the rendered polyline length after adaptive flattening.
+        /// Gets the rendered polyline length after applying the selected sampling mode.
         /// </summary>
         public float Length
         {
@@ -134,7 +146,7 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Gets or sets the number of subdivisions used for spline interpolation.
+        /// Gets or sets the adaptive sampling quality.
         /// </summary>
         public int Subdivisions
         {
@@ -144,7 +156,10 @@ namespace Maro.UILineDrawer
                 int val = Mathf.Clamp(value, MinSubdivisions, MaxSubdivisions);
                 if (m_Subdivisions == val) return;
                 m_Subdivisions = val;
-                InvalidateGeometry();
+                if (m_SamplingMode == LineSamplingMode.Adaptive)
+                {
+                    InvalidateGeometry();
+                }
             }
         }
 
@@ -211,6 +226,61 @@ namespace Maro.UILineDrawer
                 if (Mathf.Approximately(m_RaycastExtraThickness, sanitizedValue)) return;
                 m_RaycastExtraThickness = sanitizedValue;
                 InvalidateBounds();
+            }
+        }
+
+        /// <summary>
+        /// Gets or sets how the spline is sampled into the rendered centerline.
+        /// </summary>
+        public LineSamplingMode SamplingMode
+        {
+            get => m_SamplingMode;
+            set
+            {
+                LineSamplingMode sanitizedValue = SanitizeSamplingMode(value);
+                if (m_SamplingMode == sanitizedValue) return;
+                m_SamplingMode = sanitizedValue;
+                InvalidateGeometry();
+            }
+        }
+
+        /// <summary>
+        /// Gets or sets the fixed number of segments emitted per Bezier curve in Uniform mode.
+        /// </summary>
+        public int UniformSegmentsPerCurve
+        {
+            get => m_UniformSegmentsPerCurve;
+            set
+            {
+                int sanitizedValue = Mathf.Clamp(
+                    value,
+                    MinUniformSegmentsPerCurve,
+                    MaxUniformSegmentsPerCurve
+                );
+                if (m_UniformSegmentsPerCurve == sanitizedValue) return;
+                m_UniformSegmentsPerCurve = sanitizedValue;
+                if (m_SamplingMode == LineSamplingMode.Uniform)
+                {
+                    InvalidateGeometry();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets or sets how Uniform sampling distributes its fixed samples over each Bezier curve.
+        /// </summary>
+        public UniformDistribution UniformDistribution
+        {
+            get => m_UniformDistribution;
+            set
+            {
+                UniformDistribution sanitizedValue = SanitizeUniformDistribution(value);
+                if (m_UniformDistribution == sanitizedValue) return;
+                m_UniformDistribution = sanitizedValue;
+                if (m_SamplingMode == LineSamplingMode.Uniform)
+                {
+                    InvalidateGeometry();
+                }
             }
         }
 
@@ -361,7 +431,28 @@ namespace Maro.UILineDrawer
         {
             m_Thickness = SanitizeAtLeast(m_Thickness, MinThickness);
             m_Subdivisions = Mathf.Clamp(m_Subdivisions, MinSubdivisions, MaxSubdivisions);
+            m_SamplingMode = SanitizeSamplingMode(m_SamplingMode);
+            m_UniformSegmentsPerCurve = Mathf.Clamp(
+                m_UniformSegmentsPerCurve,
+                MinUniformSegmentsPerCurve,
+                MaxUniformSegmentsPerCurve
+            );
+            m_UniformDistribution = SanitizeUniformDistribution(m_UniformDistribution);
             m_Tiling = SanitizeAtLeast(m_Tiling, MinTiling);
+        }
+
+        private static LineSamplingMode SanitizeSamplingMode(LineSamplingMode value)
+        {
+            return value == LineSamplingMode.Uniform
+                ? LineSamplingMode.Uniform
+                : LineSamplingMode.Adaptive;
+        }
+
+        private static UniformDistribution SanitizeUniformDistribution(UniformDistribution value)
+        {
+            return value == UniformDistribution.ArcLength
+                ? UniformDistribution.ArcLength
+                : UniformDistribution.Parametric;
         }
 
         private void EnsureSplineOwnership()
@@ -563,7 +654,14 @@ namespace Maro.UILineDrawer
             EnsureSplineOwnership();
             if (!_isGeometryDirty) return;
 
-            _polyline.Rebuild(_spline, m_Subdivisions, MinSegmentLengthSq);
+            _polyline.Rebuild(
+                _spline,
+                m_SamplingMode,
+                m_Subdivisions,
+                m_UniformSegmentsPerCurve,
+                m_UniformDistribution,
+                MinSegmentLengthSq
+            );
             _isGeometryDirty = false;
             _isBoundsDirty = true;
         }

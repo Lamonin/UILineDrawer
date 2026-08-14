@@ -18,6 +18,9 @@ namespace Maro.UILineDrawer.Tests
             {
                 fixture.Line.Thickness = -10f;
                 fixture.Line.Subdivisions = -1;
+                fixture.Line.SamplingMode = (LineSamplingMode)999;
+                fixture.Line.UniformSegmentsPerCurve = -1;
+                fixture.Line.UniformDistribution = (UniformDistribution)999;
                 fixture.Line.Tiling = 0f;
                 fixture.Line.RaycastExtraThickness = -5f;
                 fixture.Line.RaycastStartOffset = -1f;
@@ -25,13 +28,29 @@ namespace Maro.UILineDrawer.Tests
 
                 Assert.That(fixture.Line.Thickness, Is.EqualTo(0.1f));
                 Assert.That(fixture.Line.Subdivisions, Is.EqualTo(1));
+                Assert.That(fixture.Line.SamplingMode, Is.EqualTo(LineSamplingMode.Adaptive));
+                Assert.That(fixture.Line.UniformSegmentsPerCurve, Is.EqualTo(1));
+                Assert.That(fixture.Line.UniformDistribution, Is.EqualTo(UniformDistribution.Parametric));
                 Assert.That(fixture.Line.Tiling, Is.EqualTo(0.01f));
                 Assert.That(fixture.Line.RaycastExtraThickness, Is.Zero);
                 Assert.That(fixture.Line.RaycastStartOffset, Is.Zero);
                 Assert.That(fixture.Line.RaycastEndOffset, Is.EqualTo(1f));
 
                 fixture.Line.Subdivisions = 100;
+                fixture.Line.UniformSegmentsPerCurve = 1000;
                 Assert.That(fixture.Line.Subdivisions, Is.EqualTo(9));
+                Assert.That(fixture.Line.UniformSegmentsPerCurve, Is.EqualTo(256));
+            }
+        }
+
+        [Test]
+        public void DefaultSamplingSettings_UseAdaptiveAndFastUniformDefaults()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            {
+                Assert.That(fixture.Line.SamplingMode, Is.EqualTo(LineSamplingMode.Adaptive));
+                Assert.That(fixture.Line.UniformSegmentsPerCurve, Is.EqualTo(8));
+                Assert.That(fixture.Line.UniformDistribution, Is.EqualTo(UniformDistribution.Parametric));
             }
         }
 
@@ -84,6 +103,225 @@ namespace Maro.UILineDrawer.Tests
                 Assert.That(top.position.y, Is.EqualTo(2f).Within(0.001f));
                 Assert.That(bottom.position.y, Is.EqualTo(-2f).Within(0.001f));
                 Assert.That(top.position.y - bottom.position.y, Is.EqualTo(4f).Within(0.001f));
+            }
+        }
+
+        [Test]
+        public void UniformSampling_StraightCurveUsesConfiguredEvenSegments()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                fixture.Line.UpdatePoints(TestData.StraightLine(0f, 100f));
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 4;
+                fixture.Line.UniformDistribution = UniformDistribution.ArcLength;
+                fixture.Line.Thickness = 2f;
+
+                fixture.Line.Populate(vertexHelper);
+
+                Assert.That(vertexHelper.currentVertCount, Is.EqualTo(10));
+                Assert.That(vertexHelper.currentIndexCount, Is.EqualTo(24));
+
+                for (int sampleIndex = 0; sampleIndex <= 4; sampleIndex++)
+                {
+                    UIVertex top = default;
+                    UIVertex bottom = default;
+                    vertexHelper.PopulateUIVertex(ref top, sampleIndex * 2);
+                    vertexHelper.PopulateUIVertex(ref bottom, sampleIndex * 2 + 1);
+                    Vector2 center = (top.position + bottom.position) * 0.5f;
+
+                    Assert.That(center.x, Is.EqualTo(sampleIndex * 25f).Within(0.1f));
+                    Assert.That(center.y, Is.Zero.Within(0.001f));
+                }
+            }
+        }
+
+        [TestCase(1)]
+        [TestCase(8)]
+        [TestCase(256)]
+        public void UniformParametricSampling_UsesFixedBezierParameterIntervals(int segmentsPerCurve)
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                var knots = new[]
+                {
+                    new BezierKnot2D(new float2(0f, 0f), float2.zero, new float2(0f, 100f)),
+                    new BezierKnot2D(new float2(100f, 0f), new float2(0f, 100f), float2.zero)
+                };
+                var curve = new BezierCurve2D(
+                    new float2(0f, 0f),
+                    new float2(0f, 100f),
+                    new float2(100f, 100f),
+                    new float2(100f, 0f)
+                );
+                fixture.Line.UpdatePoints(knots);
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = segmentsPerCurve;
+
+                fixture.Line.Populate(vertexHelper);
+
+                for (int sampleIndex = 0; sampleIndex <= segmentsPerCurve; sampleIndex++)
+                {
+                    UIVertex top = default;
+                    UIVertex bottom = default;
+                    vertexHelper.PopulateUIVertex(ref top, sampleIndex * 2);
+                    vertexHelper.PopulateUIVertex(ref bottom, sampleIndex * 2 + 1);
+                    Vector2 center = (top.position + bottom.position) * 0.5f;
+                    float2 expected = curve.Evaluate(sampleIndex / (float)segmentsPerCurve);
+
+                    Assert.That(center.x, Is.EqualTo(expected.x).Within(0.01f));
+                    Assert.That(center.y, Is.EqualTo(expected.y).Within(0.01f));
+                }
+            }
+        }
+
+        [Test]
+        public void UniformSampling_CurvedSamplesAreApproximatelyEvenByArcLength()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                fixture.Line.UpdatePoints(
+                    new[]
+                    {
+                        new BezierKnot2D(new float2(0f, 0f), float2.zero, new float2(0f, 100f)),
+                        new BezierKnot2D(new float2(100f, 0f), new float2(0f, 100f), float2.zero)
+                    }
+                );
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 8;
+                fixture.Line.UniformDistribution = UniformDistribution.ArcLength;
+                fixture.Line.Populate(vertexHelper);
+
+                float shortestSegment = float.PositiveInfinity;
+                float longestSegment = 0f;
+                Vector2 previousCenter = GetCenter(vertexHelper, 0);
+                for (int sampleIndex = 1; sampleIndex <= 8; sampleIndex++)
+                {
+                    Vector2 center = GetCenter(vertexHelper, sampleIndex);
+                    float segmentLength = Vector2.Distance(previousCenter, center);
+                    shortestSegment = Mathf.Min(shortestSegment, segmentLength);
+                    longestSegment = Mathf.Max(longestSegment, segmentLength);
+                    previousCenter = center;
+                }
+
+                Assert.That(shortestSegment, Is.GreaterThan(0f));
+                Assert.That(longestSegment / shortestSegment, Is.LessThan(1.1f));
+            }
+
+            static Vector2 GetCenter(VertexHelper vertexHelper, int sampleIndex)
+            {
+                UIVertex top = default;
+                UIVertex bottom = default;
+                vertexHelper.PopulateUIVertex(ref top, sampleIndex * 2);
+                vertexHelper.PopulateUIVertex(ref bottom, sampleIndex * 2 + 1);
+                return (top.position + bottom.position) * 0.5f;
+            }
+        }
+
+        [TestCase(UniformDistribution.Parametric)]
+        [TestCase(UniformDistribution.ArcLength)]
+        [Category("Regression")]
+        public void UniformSampling_PointAnimationPreservesTopologyAndCurveJunction(
+            UniformDistribution distribution)
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                var knots = new List<BezierKnot2D>
+                {
+                    new BezierKnot2D(new float2(0f, 0f), float2.zero, new float2(30f, 0f)),
+                    new BezierKnot2D(new float2(100f, 0f), new float2(-30f, 0f), new float2(30f, 0f)),
+                    new BezierKnot2D(new float2(200f, 0f), new float2(-30f, 0f), float2.zero)
+                };
+                fixture.Line.UpdatePoints(knots);
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 8;
+                fixture.Line.UniformDistribution = distribution;
+                fixture.Line.Populate(vertexHelper);
+                int initialRevision = fixture.Line.GeometryRevision;
+
+                Assert.That(vertexHelper.currentVertCount, Is.EqualTo(34));
+                Assert.That(vertexHelper.currentIndexCount, Is.EqualTo(96));
+
+                BezierKnot2D changedKnot = knots[1];
+                changedKnot.Position.y = 50f;
+                fixture.Line.UpdatePoint(1, changedKnot);
+                fixture.Line.Populate(vertexHelper);
+
+                Assert.That(vertexHelper.currentVertCount, Is.EqualTo(34));
+                Assert.That(vertexHelper.currentIndexCount, Is.EqualTo(96));
+                Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(initialRevision + 1));
+
+                UIVertex junctionTop = default;
+                UIVertex junctionBottom = default;
+                vertexHelper.PopulateUIVertex(ref junctionTop, 16);
+                vertexHelper.PopulateUIVertex(ref junctionBottom, 17);
+                Vector2 junctionCenter = (junctionTop.position + junctionBottom.position) * 0.5f;
+                Assert.That(junctionCenter.x, Is.EqualTo(100f).Within(0.001f));
+                Assert.That(junctionCenter.y, Is.EqualTo(50f).Within(0.001f));
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void UniformSampling_GradientIsEvaluatedAtEveryEvenSample()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                var gradient = new Gradient();
+                gradient.SetKeys(
+                    new[]
+                    {
+                        new GradientColorKey(Color.red, 0f),
+                        new GradientColorKey(Color.green, 0.5f),
+                        new GradientColorKey(Color.blue, 1f)
+                    },
+                    new[]
+                    {
+                        new GradientAlphaKey(1f, 0f),
+                        new GradientAlphaKey(1f, 1f)
+                    }
+                );
+                fixture.Line.UpdatePoints(TestData.StraightLine(0f, 100f));
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 4;
+                fixture.Line.UseGradient = true;
+                fixture.Line.Gradient = gradient;
+
+                fixture.Line.Populate(vertexHelper);
+
+                for (int sampleIndex = 0; sampleIndex <= 4; sampleIndex++)
+                {
+                    UIVertex top = default;
+                    UIVertex bottom = default;
+                    vertexHelper.PopulateUIVertex(ref top, sampleIndex * 2);
+                    vertexHelper.PopulateUIVertex(ref bottom, sampleIndex * 2 + 1);
+                    Vector2 center = (top.position + bottom.position) * 0.5f;
+                    Color32 expected = gradient.Evaluate(center.x / 100f);
+                    Assert.That(top.color, Is.EqualTo(expected));
+                }
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void UniformSampling_EnforcesUiVertexBudget()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                fixture.Line.UpdatePoints(TestData.Wave(130));
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 256;
+
+                fixture.Line.Populate(vertexHelper);
+
+                Assert.That(vertexHelper.currentVertCount, Is.EqualTo(63986));
+                Assert.That(vertexHelper.currentVertCount, Is.LessThan(65535));
             }
         }
 
@@ -207,6 +445,8 @@ namespace Maro.UILineDrawer.Tests
                 fixture.Line.Thickness = 9f;
                 fixture.Line.Tiling = 2f;
                 fixture.Line.UseGradient = true;
+                fixture.Line.UniformSegmentsPerCurve++;
+                fixture.Line.UniformDistribution = UniformDistribution.ArcLength;
                 fixture.Line.Populate(vertexHelper);
 
                 Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(initialRevision));
@@ -214,6 +454,22 @@ namespace Maro.UILineDrawer.Tests
                 fixture.Line.Subdivisions++;
                 fixture.Line.Populate(vertexHelper);
                 Assert.That(fixture.Line.GeometryRevision, Is.GreaterThan(initialRevision));
+
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.Populate(vertexHelper);
+                int uniformRevision = fixture.Line.GeometryRevision;
+
+                fixture.Line.Subdivisions++;
+                fixture.Line.Populate(vertexHelper);
+                Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(uniformRevision));
+
+                fixture.Line.UniformDistribution = UniformDistribution.Parametric;
+                fixture.Line.Populate(vertexHelper);
+                Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(uniformRevision + 1));
+
+                fixture.Line.UniformSegmentsPerCurve++;
+                fixture.Line.Populate(vertexHelper);
+                Assert.That(fixture.Line.GeometryRevision, Is.EqualTo(uniformRevision + 2));
             }
         }
 
@@ -283,6 +539,43 @@ namespace Maro.UILineDrawer.Tests
 
         [Test]
         [Category("Regression")]
+        public void UniformSampling_ClosedLinePreservesFixedTopologyAndJoinedSeam()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                fixture.Line.UpdatePoints(
+                    new[]
+                    {
+                        new BezierKnot2D(new float2(0f, 0f)),
+                        new BezierKnot2D(new float2(10f, 0f)),
+                        new BezierKnot2D(new float2(0f, 10f))
+                    }
+                );
+                fixture.Line.Closed = true;
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 4;
+                fixture.Line.Populate(vertexHelper);
+
+                Assert.That(vertexHelper.currentVertCount, Is.EqualTo(26));
+                Assert.That(vertexHelper.currentIndexCount, Is.EqualTo(72));
+
+                UIVertex firstTop = default;
+                UIVertex firstBottom = default;
+                UIVertex lastTop = default;
+                UIVertex lastBottom = default;
+                vertexHelper.PopulateUIVertex(ref firstTop, 0);
+                vertexHelper.PopulateUIVertex(ref firstBottom, 1);
+                vertexHelper.PopulateUIVertex(ref lastTop, vertexHelper.currentVertCount - 2);
+                vertexHelper.PopulateUIVertex(ref lastBottom, vertexHelper.currentVertCount - 1);
+
+                Assert.That(lastTop.position, Is.EqualTo(firstTop.position));
+                Assert.That(lastBottom.position, Is.EqualTo(firstBottom.position));
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
         public void MeshVertices_StayInsideCalculatedBoundsAtSharpMiter()
         {
             using (var fixture = new UILineDrawerFixture())
@@ -341,9 +634,10 @@ namespace Maro.UILineDrawer.Tests
             }
         }
 
-        [Test]
+        [TestCase(LineSamplingMode.Adaptive)]
+        [TestCase(LineSamplingMode.Uniform)]
         [Category("Regression")]
-        public void Raycast_UsesTheSameFlattenedGeometryAsTheMesh()
+        public void Raycast_UsesTheSameSampledGeometryAsTheMesh(LineSamplingMode samplingMode)
         {
             using (var fixture = new UILineDrawerFixture())
             using (var vertexHelper = new VertexHelper())
@@ -355,7 +649,9 @@ namespace Maro.UILineDrawer.Tests
                         new BezierKnot2D(new float2(100f, 0f), new float2(0f, 100f), float2.zero)
                     }
                 );
+                fixture.Line.SamplingMode = samplingMode;
                 fixture.Line.Subdivisions = 1;
+                fixture.Line.UniformSegmentsPerCurve = 2;
                 fixture.Line.Thickness = 0.2f;
                 fixture.Line.RaycastExtraThickness = 0f;
                 fixture.Line.Populate(vertexHelper);
@@ -411,15 +707,18 @@ namespace Maro.UILineDrawer.Tests
             }
         }
 
-        [Test]
+        [TestCase(LineSamplingMode.Adaptive)]
+        [TestCase(LineSamplingMode.Uniform)]
         [Category("Performance")]
-        public void CachedMeshAndQueries_DoNotAllocateManagedMemoryAfterWarmup()
+        public void CachedMeshAndQueries_DoNotAllocateManagedMemoryAfterWarmup(LineSamplingMode samplingMode)
         {
             using (var fixture = new UILineDrawerFixture())
             using (var vertexHelper = new VertexHelper())
             {
                 fixture.Line.UpdatePoints(TestData.Wave(32));
+                fixture.Line.SamplingMode = samplingMode;
                 fixture.Line.Subdivisions = 5;
+                fixture.Line.UniformSegmentsPerCurve = 16;
                 Vector2 screenPoint = fixture.ScreenPoint(120f, 0f);
 
                 for (int i = 0; i < 16; i++)
@@ -435,6 +734,44 @@ namespace Maro.UILineDrawer.Tests
                     fixture.Line.Populate(vertexHelper);
                     fixture.Line.GetNormalizedPosition(Vector2.zero);
                     fixture.Line.Raycast(screenPoint, null);
+                }
+
+                long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert.That(allocatedBytes, Is.Zero);
+            }
+        }
+
+        [TestCase(UniformDistribution.Parametric)]
+        [TestCase(UniformDistribution.ArcLength)]
+        [Category("Performance")]
+        public void UniformPointAnimation_DoesNotAllocateManagedMemoryAfterWarmup(
+            UniformDistribution distribution)
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertexHelper = new VertexHelper())
+            {
+                List<BezierKnot2D> knots = TestData.Wave(32);
+                fixture.Line.UpdatePoints(knots);
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 16;
+                fixture.Line.UniformDistribution = distribution;
+                int changedIndex = knots.Count / 2;
+                BezierKnot2D changedKnot = knots[changedIndex];
+                float baseY = changedKnot.Position.y;
+
+                for (int i = 0; i < 16; i++)
+                {
+                    changedKnot.Position.y = baseY + ((i & 1) == 0 ? 0.25f : -0.25f);
+                    fixture.Line.UpdatePoint(changedIndex, changedKnot);
+                    fixture.Line.Populate(vertexHelper);
+                }
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 100; i++)
+                {
+                    changedKnot.Position.y = baseY + ((i & 1) == 0 ? 0.25f : -0.25f);
+                    fixture.Line.UpdatePoint(changedIndex, changedKnot);
+                    fixture.Line.Populate(vertexHelper);
                 }
 
                 long allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - before;
