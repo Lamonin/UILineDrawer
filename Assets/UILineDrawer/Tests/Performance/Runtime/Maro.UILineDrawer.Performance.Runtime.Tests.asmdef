@@ -12,8 +12,23 @@
     "overrideReferences": false,
     "precompiledReferences": [],
     "autoReferenced": true,
-    "defineConstraints": [],
-    "versionDefines": [],
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS",
+        "MARO_UILINEDRAWER_TEST_FRAMEWORK",
+        "MARO_UILINEDRAWER_PERFORMANCE_TESTS"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.test-framework",
+            "expression": "1.0.0",
+            "define": "MARO_UILINEDRAWER_TEST_FRAMEWORK"
+        },
+        {
+            "name": "com.unity.test-framework.performance",
+            "expression": "1.0.0",
+            "define": "MARO_UILINEDRAWER_PERFORMANCE_TESTS"
+        }
+    ],
     "noEngineReferences": false,
     "optionalUnityReferences": [
         "TestAssemblies"

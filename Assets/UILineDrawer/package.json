@@ -21,7 +21,8 @@
     }
   ],
   "dependencies": {
-    "com.unity.mathematics": "1.2.1"
+    "com.unity.mathematics": "1.2.1",
+    "com.unity.ugui": "1.0.0"
   },
   "author": {
     "name": "Maro",
