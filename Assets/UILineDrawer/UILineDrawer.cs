@@ -64,6 +64,9 @@ namespace Maro.UILineDrawer
         [SerializeField]
         private float m_RaycastEndOffset = 0.0f;
 
+        [SerializeField, HideInInspector]
+        private int m_SerializedVersion;
+
         [SerializeField]
         private int m_Subdivisions = MinSubdivisions;
 
@@ -289,6 +292,7 @@ namespace Maro.UILineDrawer
             get => m_RaycastOffsetMode;
             set
             {
+                m_SerializedVersion = 1;
                 if (m_RaycastOffsetMode == value) return;
                 ConvertRaycastOffsets(m_RaycastOffsetMode, value);
                 m_RaycastOffsetMode = value;
@@ -302,6 +306,7 @@ namespace Maro.UILineDrawer
             get => m_RaycastStartOffset;
             set
             {
+                m_SerializedVersion = 1;
                 m_RaycastStartOffset = value;
                 SanitizeRaycastOffsets();
             }
@@ -312,6 +317,7 @@ namespace Maro.UILineDrawer
             get => m_RaycastEndOffset;
             set
             {
+                m_SerializedVersion = 1;
                 m_RaycastEndOffset = value;
                 SanitizeRaycastOffsets();
             }
@@ -333,6 +339,7 @@ namespace Maro.UILineDrawer
 
         protected override void OnEnable()
         {
+            MigrateSerializedData();
             base.OnEnable();
             SanitizeGeometryValues();
             SanitizeRaycastOffsets();
@@ -365,6 +372,7 @@ namespace Maro.UILineDrawer
             try
             {
                 base.OnValidate();
+                MigrateSerializedData();
                 SanitizeGeometryValues();
                 EnsureSplineOwnership();
                 InvalidateGeometry();
@@ -391,6 +399,20 @@ namespace Maro.UILineDrawer
             _previousRaycastOffsetMode = m_RaycastOffsetMode;
             _hasRaycastOffsetModeSnapshot = true;
 #endif
+        }
+
+        private void MigrateSerializedData()
+        {
+            if (m_SerializedVersion != 0) return;
+
+            // Version 0.4 serialized 1 as the default normalized end exclusion,
+            // which consumes the entire raycastable interval.
+            if (m_RaycastOffsetMode == RaycastOffsetMode.Normalized && m_RaycastEndOffset == 1f)
+            {
+                m_RaycastEndOffset = 0f;
+            }
+
+            m_SerializedVersion = 1;
         }
 
         private float GetOffsetConversionLength()
@@ -499,7 +521,16 @@ namespace Maro.UILineDrawer
 
         private void QueueBoundsRefresh()
         {
-            if (!isActiveAndEnabled || _isBoundsRefreshQueued) return;
+            if (!isActiveAndEnabled) return;
+
+#if UNITY_EDITOR
+            if (!_isInsideOnValidate)
+#endif
+            {
+                ExpandBoundsForPendingGeometry();
+            }
+
+            if (_isBoundsRefreshQueued) return;
 
             _isBoundsRefreshQueued = true;
             s_BoundsRefreshQueue.Add(this);
@@ -552,6 +583,80 @@ namespace Maro.UILineDrawer
             EnsureBounds();
         }
 
+        // GraphicRaycaster checks RectTransform.rect before it calls Raycast. Keep a
+        // conservative rect through the next canvas rebuild without flattening the spline.
+        private void ExpandBoundsForPendingGeometry()
+        {
+            if (m_Points == null || m_Points.Count < 2) return;
+
+            double minX = double.PositiveInfinity;
+            double minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity;
+            double maxY = double.NegativeInfinity;
+
+            for (int i = 0; i < m_Points.Count; i++)
+            {
+                BezierKnot2D knot = m_Points[i];
+                if (!IsFinite(knot.Position)
+                    || !IsFinite(knot.TangentIn)
+                    || !IsFinite(knot.TangentOut)
+                    || !float.IsFinite(knot.Rotation))
+                {
+                    return;
+                }
+
+                // Any rotated tangent component is bounded by |x| + |y|.
+                double inRadius = System.Math.Abs((double)knot.TangentIn.x)
+                                  + System.Math.Abs((double)knot.TangentIn.y);
+                double outRadius = System.Math.Abs((double)knot.TangentOut.x)
+                                   + System.Math.Abs((double)knot.TangentOut.y);
+                double radius = System.Math.Max(inRadius, outRadius);
+                minX = System.Math.Min(minX, knot.Position.x - radius);
+                minY = System.Math.Min(minY, knot.Position.y - radius);
+                maxX = System.Math.Max(maxX, knot.Position.x + radius);
+                maxY = System.Math.Max(maxY, knot.Position.y + radius);
+            }
+
+            double padding = ((double)m_Thickness * MiterLimit)
+                             + m_RaycastExtraThickness
+                             + RectWriteEpsilon;
+            if (!double.IsFinite(padding) || padding < 0d) return;
+
+            minX -= padding;
+            minY -= padding;
+            maxX += padding;
+            maxY += padding;
+
+            Rect current = rectTransform.rect;
+            if (!float.IsFinite(current.xMin) || !float.IsFinite(current.yMin)
+                || !float.IsFinite(current.xMax) || !float.IsFinite(current.yMax))
+            {
+                return;
+            }
+
+            if (minX >= current.xMin && minY >= current.yMin
+                && maxX <= current.xMax && maxY <= current.yMax)
+            {
+                return;
+            }
+
+            minX = System.Math.Min(minX, current.xMin);
+            minY = System.Math.Min(minY, current.yMin);
+            maxX = System.Math.Max(maxX, current.xMax);
+            maxY = System.Math.Max(maxY, current.yMax);
+            if (minX < -float.MaxValue || minY < -float.MaxValue
+                || maxX > float.MaxValue || maxY > float.MaxValue
+                || maxX - minX > float.MaxValue || maxY - minY > float.MaxValue)
+            {
+                return;
+            }
+
+            SetRectBounds(
+                new float2((float)minX, (float)minY),
+                new float2((float)maxX, (float)maxY)
+            );
+        }
+
         private void RecalculateBounds()
         {
             float padding = (m_Thickness * MiterLimit)
@@ -581,7 +686,14 @@ namespace Maro.UILineDrawer
                 return;
             }
 
+            SetRectBounds(min, max);
+        }
+
+        private void SetRectBounds(float2 min, float2 max)
+        {
             var size = max - min;
+            if (!IsFinite(size) || size.x <= 0f || size.y <= 0f) return;
+
             var newPivot = new Vector2(-min.x / size.x, -min.y / size.y);
             var newSize = new Vector2(size.x, size.y);
 
@@ -590,9 +702,10 @@ namespace Maro.UILineDrawer
                 newPivot = new Vector2(0.5f, 0.5f);
             }
 
-            if (!Approximately(rectTransform.sizeDelta, newSize, RectWriteEpsilon))
+            if (!Approximately(rectTransform.rect.size, newSize, RectWriteEpsilon))
             {
-                rectTransform.sizeDelta = newSize;
+                rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, newSize.x);
+                rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, newSize.y);
             }
 
             if (!Approximately(rectTransform.pivot, newPivot, RectWriteEpsilon))
@@ -628,7 +741,7 @@ namespace Maro.UILineDrawer
         {
             direction = to - from;
             float lengthSq = math.lengthsq(direction);
-            if (lengthSq <= MinSegmentLengthSq || !math.isfinite(lengthSq))
+            if (lengthSq <= 0f || !math.isfinite(lengthSq))
             {
                 direction = new float2(1, 0);
                 return false;
@@ -784,7 +897,6 @@ namespace Maro.UILineDrawer
                 _polyline.Points,
                 _polyline.CumulativeLengths,
                 distance,
-                MinSegmentLengthSq,
                 out float2 cachedPosition,
                 out float2 cachedNormal
             );
@@ -834,7 +946,6 @@ namespace Maro.UILineDrawer
                     _polyline.Points,
                     _polyline.CumulativeLengths,
                     point,
-                    MinSegmentLengthSq,
                     minDistance,
                     maxDistance,
                     out float distanceSq,

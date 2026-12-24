@@ -56,6 +56,65 @@ namespace Maro.UILineDrawer.Tests
 
         [Test]
         [Category("Regression")]
+        public void LegacyNormalizedEndOffset_IsMigratedWhenEnabled()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            {
+                fixture.Line.UpdatePoints(TestData.StraightLine());
+                fixture.Line.enabled = false;
+
+                var versionField = typeof(UILineDrawer).GetField(
+                    "m_SerializedVersion",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+                );
+                var endOffsetField = typeof(UILineDrawer).GetField(
+                    "m_RaycastEndOffset",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+                );
+                Assert.That(versionField, Is.Not.Null);
+                Assert.That(endOffsetField, Is.Not.Null);
+                versionField.SetValue(fixture.Line, 0);
+                endOffsetField.SetValue(fixture.Line, 1f);
+
+                fixture.Line.enabled = true;
+
+                Assert.That(fixture.Line.RaycastEndOffset, Is.Zero);
+                Assert.That(fixture.Line.Raycast(fixture.ScreenPoint(0f, 0f), null), Is.True);
+
+                fixture.Line.RaycastEndOffset = 1f;
+                Assert.That(fixture.Line.Raycast(fixture.ScreenPoint(0f, 0f), null), Is.False);
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void ExplicitEndOffset_OnInactiveNewComponent_IsPreserved()
+        {
+            var lineObject = new GameObject("Inactive line", typeof(RectTransform), typeof(CanvasRenderer));
+            try
+            {
+                lineObject.SetActive(false);
+                var line = lineObject.AddComponent<TestableUILineDrawer>();
+                var versionField = typeof(UILineDrawer).GetField(
+                    "m_SerializedVersion",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+                );
+                Assert.That(versionField, Is.Not.Null);
+                versionField.SetValue(line, 0);
+                line.RaycastEndOffset = 1f;
+
+                lineObject.SetActive(true);
+
+                Assert.That(line.RaycastEndOffset, Is.EqualTo(1f));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(lineObject);
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
         public void OnValidate_DefersRectTransformWritesUntilARegularRefresh()
         {
             using (var fixture = new UILineDrawerFixture())
@@ -103,6 +162,104 @@ namespace Maro.UILineDrawer.Tests
                 Assert.That(top.position.y, Is.EqualTo(2f).Within(0.001f));
                 Assert.That(bottom.position.y, Is.EqualTo(-2f).Within(0.001f));
                 Assert.That(top.position.y - bottom.position.y, Is.EqualTo(4f).Within(0.001f));
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void ShortVerticalUniformLine_RetainsWidthAndDistanceNormal()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            using (var vertices = new VertexHelper())
+            {
+                fixture.Line.UpdatePoints(new[]
+                {
+                    new BezierKnot2D(new float2(0f, 0f)),
+                    new BezierKnot2D(new float2(0f, 0.1f))
+                });
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 256;
+                fixture.Line.Thickness = 0.1f;
+                fixture.Line.Populate(vertices);
+
+                float maxAbsX = 0f;
+                var vertex = new UIVertex();
+                for (int i = 0; i < vertices.currentVertCount; i++)
+                {
+                    vertices.PopulateUIVertex(ref vertex, i);
+                    maxAbsX = Mathf.Max(maxAbsX, Mathf.Abs(vertex.position.x));
+                }
+
+                Assert.That(maxAbsX, Is.GreaterThan(0.04f));
+                Assert.That(fixture.Line.TryGetPointAtDistance(0.05f, out Vector2 position, out Vector2 normal), Is.True);
+                Assert.That(position.y, Is.EqualTo(0.05f).Within(0.001f));
+                Assert.That(normal.x, Is.EqualTo(-1f).Within(0.001f));
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void ShortUniformLine_IsRaycastableAtItsCenter()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            {
+                fixture.Line.UpdatePoints(TestData.StraightLine(0f, 0.1f));
+                fixture.Line.SamplingMode = LineSamplingMode.Uniform;
+                fixture.Line.UniformSegmentsPerCurve = 256;
+                fixture.Line.Thickness = 0.1f;
+                fixture.Line.RaycastExtraThickness = 0f;
+
+                Assert.That(fixture.Line.Length, Is.GreaterThan(0f));
+                Assert.That(fixture.Line.Raycast(fixture.ScreenPoint(0.05f, 0f), null), Is.True);
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void MovedLine_EntersGraphicRaycasterRectBeforeCanvasRebuild()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            {
+                fixture.Line.UpdatePoints(TestData.StraightLine(0f, 10f));
+                fixture.Line.Thickness = 2f;
+                fixture.Line.RaycastExtraThickness = 0f;
+                fixture.BuildGeometry();
+                Canvas.ForceUpdateCanvases();
+
+                fixture.Line.UpdatePoints(TestData.StraightLine(100f, 110f));
+
+                Assert.That(
+                    RectTransformUtility.RectangleContainsScreenPoint(
+                        fixture.Line.rectTransform, fixture.ScreenPoint(105f, 0f), null
+                    ),
+                    Is.True,
+                    "GraphicRaycaster checks the RectTransform before invoking UILineDrawer.Raycast."
+                );
+            }
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void CurvedLine_EntersGraphicRaycasterRectBeforeCanvasRebuild()
+        {
+            using (var fixture = new UILineDrawerFixture())
+            {
+                fixture.Line.UpdatePoints(TestData.StraightLine(0f, 10f));
+                fixture.BuildGeometry();
+                Canvas.ForceUpdateCanvases();
+
+                fixture.Line.UpdatePoints(new[]
+                {
+                    new BezierKnot2D(new float2(0f, 0f), float2.zero, new float2(0f, 100f)),
+                    new BezierKnot2D(new float2(10f, 0f), new float2(0f, 100f), float2.zero)
+                });
+
+                Assert.That(
+                    RectTransformUtility.RectangleContainsScreenPoint(
+                        fixture.Line.rectTransform, fixture.ScreenPoint(5f, 75f), null
+                    ),
+                    Is.True
+                );
             }
         }
 

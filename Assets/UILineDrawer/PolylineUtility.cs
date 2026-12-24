@@ -86,7 +86,6 @@ namespace Maro.UILineDrawer
             List<float2> points,
             List<float> cumulativeLengths,
             float2 point,
-            float minSegmentLengthSq,
             float minDistance,
             float maxDistance,
             out float squaredDistance,
@@ -119,7 +118,7 @@ namespace Maro.UILineDrawer
                 float segmentEnd = cumulativeLengths[i + 1];
                 float segmentLength = segmentEnd - segmentStart;
                 if (!math.isfinite(abLenSq)
-                    || abLenSq <= minSegmentLengthSq
+                    || abLenSq <= 0f
                     || !math.isfinite(segmentLength)
                     || segmentLength <= 0f
                     || segmentEnd < minDistance
@@ -160,7 +159,6 @@ namespace Maro.UILineDrawer
             List<float2> points,
             List<float> cumulativeLengths,
             float distance,
-            float minSegmentLengthSq,
             out float2 position,
             out float2 normal
         )
@@ -190,14 +188,14 @@ namespace Maro.UILineDrawer
                 float2 delta = points[i + 1] - points[i];
                 float lenSq = math.lengthsq(delta);
                 float segmentLength = segmentEnd - segmentStart;
-                if (!math.isfinite(lenSq) || lenSq <= minSegmentLengthSq || segmentLength <= 0f)
+                if (!math.isfinite(lenSq) || lenSq <= 0f || segmentLength <= 0f)
                 {
                     continue;
                 }
 
                 float t = math.saturate((distance - segmentStart) / segmentLength);
                 position = points[i] + (delta * t);
-                normal = math.normalizesafe(new float2(-delta.y, delta.x), new float2(0f, 1f));
+                normal = new float2(-delta.y, delta.x) * math.rsqrt(lenSq);
                 return IsFinite(position) && IsFinite(normal);
             }
 
