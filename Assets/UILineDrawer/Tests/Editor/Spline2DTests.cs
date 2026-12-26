@@ -92,6 +92,34 @@ namespace Maro.UILineDrawer.Tests
             Assert.That(t, Is.Zero);
         }
 
+        [Test]
+        [Category("Regression")]
+        public void ClosestPoint_RefinesBothSidesOfSharedKnot()
+        {
+            Spline2D spline = CreateSpline(0f, 10f, 110f);
+            Vector2 actual = spline.GetClosestPoint(new Vector2(11f, 0f), out float t, 10, 10);
+            Assert.That(actual.x, Is.EqualTo(11f).Within(0.01f));
+            Assert.That(t, Is.GreaterThan(0.5f));
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void Length_TranslatedStraightLineDoesNotAccumulateRoundingNoise()
+        {
+            Spline2D spline = CreateSpline(1000000f, 1000002f);
+            Assert.That(spline.GetLength(255), Is.EqualTo(2f).Within(0.001f));
+        }
+
+        [Test]
+        [Category("Regression")]
+        public void ExcessiveResolutionAndIterations_AreBounded()
+        {
+            Spline2D spline = CreateSpline(0f, 10f);
+            Assert.That(spline.GetLength(int.MaxValue), Is.EqualTo(10f).Within(0.001f));
+            var position = spline.GetClosestPoint(new Vector2(3, 0), int.MaxValue, int.MaxValue);
+            Assert.That(position.x, Is.EqualTo(3f).Within(0.001f));
+        }
+
         private static Spline2D CreateSpline(params float[] xPositions)
         {
             var knots = new List<BezierKnot2D>(xPositions.Length);

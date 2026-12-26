@@ -171,6 +171,30 @@ namespace Maro.UILineDrawer.Tests
             Assert.That(points, Is.Empty);
         }
 
+        [Test]
+        [Category("Regression")]
+        public void AdaptiveCurve_StaysWithinToleranceAcrossSteepTurns()
+        {
+            var spline = new Spline2D();
+            spline.SetKnots(new List<BezierKnot2D>
+            {
+                new BezierKnot2D(float2.zero, float2.zero, new float2(0f, 90f)),
+                new BezierKnot2D(new float2(20f, 0f), new float2(-20f, -80f), float2.zero)
+            });
+            var points = new List<float2>();
+            BezierCurve2D curve = spline.GetCurve(0);
+            for (int quality = 1; quality <= 9; quality++)
+            {
+                BezierUtility.GenerateOptimizedSplinePoints(spline, points, quality);
+                float error = 0f;
+                for (int i = 0; i <= 256; i++)
+                {
+                    error = math.max(error, DistanceToPolyline(curve.Evaluate(i / 256f), points));
+                }
+                Assert.That(error, Is.LessThanOrEqualTo(2f / quality + 0.001f));
+            }
+        }
+
         private static float DistanceToPolyline(float2 point, IReadOnlyList<float2> polyline)
         {
             float minimumDistanceSq = float.MaxValue;

@@ -10,7 +10,8 @@ namespace Maro.UILineDrawer
     /// </summary>
     public class Spline2D
     {
-        private const float MaxSafeCoordinate = 1e9f;
+        private const int MaxResolution = 65536;
+        internal const float MaxSafeCoordinate = 1e9f;
         private List<BezierKnot2D> m_Knots;
 
         private readonly List<BezierCurve2D> m_CachedCurves;
@@ -176,6 +177,13 @@ namespace Maro.UILineDrawer
                 var startKnot = m_Knots[i];
                 var endKnot = m_Knots[nextIndex];
 
+                if (!float.IsFinite(startKnot.Rotation) || !float.IsFinite(endKnot.Rotation))
+                {
+                    m_CachedCurves.Clear();
+                    m_IsDirty = false;
+                    return;
+                }
+
                 float2 tOut = RotateTangent(startKnot.TangentOut, startKnot.Rotation);
                 float2 tIn = RotateTangent(endKnot.TangentIn, endKnot.Rotation);
 
@@ -257,32 +265,30 @@ namespace Maro.UILineDrawer
 
         public float GetLength(int resolutionPerCurve = 10)
         {
+            if (resolutionPerCurve < 1) resolutionPerCurve = 1;
+            if (resolutionPerCurve > MaxResolution) resolutionPerCurve = MaxResolution;
+            if (!m_IsLengthDirty && resolutionPerCurve == m_CachedLengthResolution) return m_CachedLength;
+
             EnsureCurveCache();
-            resolutionPerCurve = math.max(1, resolutionPerCurve);
-
-            if (m_IsLengthDirty || resolutionPerCurve != m_CachedLengthResolution)
+            double length = 0d;
+            int count = m_CachedCurves.Count;
+            double step = 1d / resolutionPerCurve;
+            for (int i = 0; i < count; i++)
             {
-                m_CachedLength = 0;
-                int count = m_CachedCurves.Count;
-                float step = 1.0f / resolutionPerCurve;
-
-                for (int i = 0; i < count; i++)
+                var curve = m_CachedCurves[i];
+                float2 prevPos = curve.P0;
+                for (int j = 1; j <= resolutionPerCurve; j++)
                 {
-                    var curve = m_CachedCurves[i];
-                    float2 prevPos = curve.P0;
-
-                    for (int j = 1; j <= resolutionPerCurve; j++)
-                    {
-                        float t = j * step;
-                        float2 currentPos = curve.Evaluate(t);
-                        m_CachedLength += math.distance(prevPos, currentPos);
-                        prevPos = currentPos;
-                    }
+                    float2 currentPos = curve.EvaluateAt(j * step);
+                    double dx = (double)currentPos.x - prevPos.x;
+                    double dy = (double)currentPos.y - prevPos.y;
+                    length += Math.Sqrt(dx * dx + dy * dy);
+                    prevPos = currentPos;
                 }
-
-                m_CachedLengthResolution = resolutionPerCurve;
-                m_IsLengthDirty = false;
             }
+            m_CachedLength = (float)length;
+            m_CachedLengthResolution = resolutionPerCurve;
+            m_IsLengthDirty = false;
 
             return m_CachedLength;
         }
@@ -301,76 +307,71 @@ namespace Maro.UILineDrawer
         public Vector2 GetClosestPoint(Vector2 point, out float normalizedT, int resolution = 10, int iterations = 5)
         {
             EnsureCurveCache();
-            resolution = math.max(1, resolution);
-            iterations = math.max(0, iterations);
-
-            if (m_CachedCurves.Count == 0)
-            {
-                normalizedT = 0f;
-                return default;
-            }
-
-            float minSqDist = float.MaxValue;
-            int bestCurveIndex = 0;
-            float bestCurveT = 0f;
-            float2 bestPos = float2.zero;
-
+            normalizedT = 0f;
             int curveCount = m_CachedCurves.Count;
+            if (curveCount == 0 || !float.IsFinite(point.x) || !float.IsFinite(point.y)) return default;
 
-            // Rough pass
+            resolution = math.clamp(resolution, 1, MaxResolution);
+            iterations = math.clamp(iterations, 0, 32);
+            double bestDistanceSq = double.PositiveInfinity;
+            float2 bestPosition = default;
+            double step = 1d / resolution;
+
             for (int i = 0; i < curveCount; i++)
             {
                 var curve = m_CachedCurves[i];
+                if (i > 0 && BoundsDistanceSq(curve, point) >= bestDistanceSq) continue;
 
+                // Refine each candidate independently. A shared endpoint can win the coarse
+                // pass even when the nearest point lies just inside the following curve.
+                double curveDistanceSq = double.PositiveInfinity;
+                double t = 0d;
+                float2 position = default;
                 for (int s = 0; s <= resolution; s++)
                 {
-                    float t = (float)s / resolution;
-                    float2 pos = curve.Evaluate(t);
-                    float sqDist = math.distancesq(point, pos);
+                    Consider(s * step);
+                }
 
-                    if (sqDist < minSqDist)
-                    {
-                        minSqDist = sqDist;
-                        bestCurveIndex = i;
-                        bestCurveT = t;
-                        bestPos = pos;
-                    }
+                double delta = step;
+                for (int j = 0; j < iterations && curveDistanceSq > 0d; j++)
+                {
+                    delta *= 0.5d;
+                    double center = t;
+                    if (center >= delta) Consider(center - delta);
+                    if (center + delta <= 1d) Consider(center + delta);
+                }
+
+                if (curveDistanceSq < bestDistanceSq)
+                {
+                    bestDistanceSq = curveDistanceSq;
+                    bestPosition = position;
+                    normalizedT = (float)((i + t) / curveCount);
+                    if (bestDistanceSq == 0d) break;
+                }
+
+                void Consider(double parameter)
+                {
+                    float2 sample = curve.EvaluateAt(parameter);
+                    double dx = (double)sample.x - point.x;
+                    double dy = (double)sample.y - point.y;
+                    double distanceSq = dx * dx + dy * dy;
+                    if (distanceSq >= curveDistanceSq) return;
+                    curveDistanceSq = distanceSq;
+                    position = sample;
+                    t = parameter;
                 }
             }
 
-            // Binary search refinement
-            var bestCurve = m_CachedCurves[bestCurveIndex];
-            float stepSize = 1.0f / resolution;
+            return bestPosition;
+        }
 
-            for (int i = 0; i < iterations; i++)
-            {
-                stepSize *= 0.5f;
-
-                float tNeg = math.saturate(bestCurveT - stepSize);
-                float tPos = math.saturate(bestCurveT + stepSize);
-
-                float2 posNeg = bestCurve.Evaluate(tNeg);
-                float2 posPos = bestCurve.Evaluate(tPos);
-
-                float sqDistNeg = math.distancesq(point, posNeg);
-                float sqDistPos = math.distancesq(point, posPos);
-
-                if (sqDistNeg < minSqDist)
-                {
-                    minSqDist = sqDistNeg;
-                    bestCurveT = tNeg;
-                    bestPos = posNeg;
-                }
-                else if (sqDistPos < minSqDist)
-                {
-                    minSqDist = sqDistPos;
-                    bestCurveT = tPos;
-                    bestPos = posPos;
-                }
-            }
-
-            normalizedT = (bestCurveIndex + bestCurveT) / curveCount;
-            return bestPos;
+        private static double BoundsDistanceSq(BezierCurve2D curve, Vector2 point)
+        {
+            float2 min = math.min(math.min(curve.P0, curve.P1), math.min(curve.P2, curve.P3));
+            float2 max = math.max(math.max(curve.P0, curve.P1), math.max(curve.P2, curve.P3));
+            double dx = (double)point.x - math.clamp(point.x, min.x, max.x);
+            double dy = (double)point.y - math.clamp(point.y, min.y, max.y);
+            return dx * dx + dy * dy;
         }
 
         private static bool IsFinite(BezierCurve2D curve)
