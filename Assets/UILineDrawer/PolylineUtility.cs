@@ -1,158 +1,84 @@
-using System.Collections.Generic;
 using System;
+using System.Collections.Generic;
 using Unity.Mathematics;
 
 namespace Maro.UILineDrawer
 {
     internal static class PolylineUtility
     {
-        public static void CollapseDegeneratePoints(List<float2> points, float minSegmentLengthSq)
+        // Find the first segment ending at or beyond this distance, including the incoming
+        // segment at a shared knot. Uniform sampling may have several equal lengths.
+        private static int FindSegment(List<float> lengths, float distance)
         {
-            if (points.Count == 0)
+            int low = 1;
+            int high = lengths.Count - 1;
+            while (low < high)
             {
-                return;
+                int middle = (low + high) >> 1;
+                if (lengths[middle] < distance) low = middle + 1;
+                else high = middle;
             }
 
-            int writeIndex = 0;
-            float2 previousPoint = default;
-
-            for (int i = 0; i < points.Count; i++)
-            {
-                float2 point = points[i];
-                if (!IsFinite(point))
-                {
-                    points.Clear();
-                    return;
-                }
-
-                if (writeIndex > 0 && math.distancesq(previousPoint, point) <= minSegmentLengthSq)
-                {
-                    continue;
-                }
-
-                points[writeIndex] = point;
-                previousPoint = point;
-                writeIndex++;
-            }
-
-            if (writeIndex < points.Count)
-            {
-                points.RemoveRange(writeIndex, points.Count - writeIndex);
-            }
+            return low - 1;
         }
 
-        public static float RebuildLengthCache(List<float2> points, List<float> cumulativeLengths)
+        public static bool HitTest(
+            List<float2> points, List<float> lengths, float2 point,
+            float minDistance, float maxDistance, float radius)
         {
-            cumulativeLengths.Clear();
+            int first = minDistance > 0f ? FindSegment(lengths, minDistance) : 0;
+            int last = points.Count - 1;
+            if (maxDistance < lengths[last]) last = FindSegment(lengths, maxDistance) + 1;
 
-            int count = points.Count;
-            if (count == 0)
+            float left = point.x - radius;
+            float right = point.x + radius;
+            float bottom = point.y - radius;
+            float top = point.y + radius;
+            float2 end = points[first];
+
+            for (int i = first; i < last; i++)
             {
-                return 0f;
-            }
-
-            if (cumulativeLengths.Capacity < count)
-            {
-                cumulativeLengths.Capacity = count;
-            }
-
-            cumulativeLengths.Add(0f);
-
-            double totalLength = 0d;
-            for (int i = 1; i < count; i++)
-            {
-                float2 a = points[i - 1];
-                float2 b = points[i];
-                double dx = (double)b.x - a.x;
-                double dy = (double)b.y - a.y;
-                double segmentLength = Math.Sqrt((dx * dx) + (dy * dy));
-                totalLength += segmentLength;
-
-                if (!double.IsFinite(segmentLength)
-                    || !double.IsFinite(totalLength)
-                    || totalLength > float.MaxValue)
-                {
-                    cumulativeLengths.Clear();
-                    return 0f;
-                }
-
-                cumulativeLengths.Add((float)totalLength);
-            }
-
-            return (float)totalLength;
-        }
-
-        public static bool TryGetClosestPointInDistanceRange(
-            List<float2> points,
-            List<float> cumulativeLengths,
-            float2 point,
-            float minDistance,
-            float maxDistance,
-            out float squaredDistance,
-            out float distance
-        )
-        {
-            squaredDistance = 0f;
-            distance = 0f;
-
-            if (points.Count < 2
-                || cumulativeLengths.Count != points.Count
-                || !IsFinite(point)
-                || !math.isfinite(minDistance)
-                || !math.isfinite(maxDistance)
-                || minDistance > maxDistance)
-            {
-                return false;
-            }
-
-            float bestSqDist = float.MaxValue;
-            float bestDistance = 0f;
-
-            for (int i = 0; i < points.Count - 1; i++)
-            {
-                float2 a = points[i];
-                float2 b = points[i + 1];
-                float2 ab = b - a;
-                float abLenSq = math.lengthsq(ab);
-                float segmentStart = cumulativeLengths[i];
-                float segmentEnd = cumulativeLengths[i + 1];
-                float segmentLength = segmentEnd - segmentStart;
-                if (!math.isfinite(abLenSq)
-                    || abLenSq <= 0f
-                    || !math.isfinite(segmentLength)
-                    || segmentLength <= 0f
-                    || segmentEnd < minDistance
-                    || segmentStart > maxDistance)
+                float2 start = end;
+                end = points[i + 1];
+                if ((start.x < left && end.x < left) || (start.x > right && end.x > right)
+                    || (start.y < bottom && end.y < bottom) || (start.y > top && end.y > top))
                 {
                     continue;
                 }
 
-                float segmentT = math.saturate(math.dot(point - a, ab) / abLenSq);
-                float projectedDistance = segmentStart + (segmentLength * segmentT);
-                if (projectedDistance < minDistance || projectedDistance > maxDistance)
+                float dx = end.x - start.x;
+                float dy = end.y - start.y;
+                float lengthSq = dx * dx + dy * dy;
+                if (lengthSq <= 0f) continue;
+
+                float x = point.x - start.x;
+                float y = point.y - start.y;
+                float t = (x * dx + y * dy) / lengthSq;
+                // Clamping every projection creates a round hit cap at every sample.
+                // Keep caps only at real endpoints and on the outside of corners.
+                if (t < 0f && minDistance > 0f && i > 0)
                 {
-                    continue;
+                    int previous = i - 1;
+                    while (previous > 0 && points[previous].Equals(start)) previous--;
+                    if (math.dot(point - start, start - points[previous]) < 0f) continue;
+                }
+                if (t > 1f && maxDistance < lengths[points.Count - 1] && i + 2 < points.Count)
+                {
+                    int next = i + 2;
+                    while (next < points.Count && points[next].Equals(end)) next++;
+                    if (next < points.Count && math.dot(point - end, points[next] - end) > 0f) continue;
                 }
 
-                float2 projectedPoint = a + (ab * segmentT);
-                float sqDist = math.distancesq(point, projectedPoint);
-                if (!math.isfinite(sqDist) || sqDist >= bestSqDist)
-                {
-                    continue;
-                }
+                t = math.saturate(t);
+                float distance = math.lerp(lengths[i], lengths[i + 1], t);
+                if (distance < minDistance || distance > maxDistance) continue;
 
-                bestSqDist = sqDist;
-                bestDistance = projectedDistance;
+                x -= dx * t;
+                y -= dy * t;
+                if (x * x + y * y <= radius * radius) return true;
             }
 
-            if (bestSqDist == float.MaxValue)
-            {
-                return false;
-            }
-
-            squaredDistance = bestSqDist;
-            distance = bestDistance;
-            return true;
+            return false;
         }
 
         public static bool TryEvaluateDistance(
@@ -176,14 +102,11 @@ namespace Maro.UILineDrawer
             float totalLength = cumulativeLengths[cumulativeLengths.Count - 1];
             distance = math.clamp(distance, 0f, totalLength);
 
-            for (int i = 0; i < points.Count - 1; i++)
+            int first = FindSegment(cumulativeLengths, distance);
+            for (int i = first; i < points.Count - 1; i++)
             {
                 float segmentStart = cumulativeLengths[i];
                 float segmentEnd = cumulativeLengths[i + 1];
-                if (distance > segmentEnd && i < points.Count - 2)
-                {
-                    continue;
-                }
 
                 float2 delta = points[i + 1] - points[i];
                 float lenSq = math.lengthsq(delta);
@@ -202,77 +125,9 @@ namespace Maro.UILineDrawer
             return false;
         }
 
-        public static bool TryCalculatePaddedBounds(
-            List<float2> points,
-            float padding,
-            float minSize,
-            out float2 min,
-            out float2 max
-        )
-        {
-            min = default;
-            max = default;
-
-            if (points.Count == 0)
-            {
-                return false;
-            }
-
-            if (!math.isfinite(padding) || padding < 0f || !math.isfinite(minSize) || minSize < 0f)
-            {
-                return false;
-            }
-
-            double minX = double.PositiveInfinity;
-            double minY = double.PositiveInfinity;
-            double maxX = double.NegativeInfinity;
-            double maxY = double.NegativeInfinity;
-
-            for (int i = 0; i < points.Count; i++)
-            {
-                float2 point = points[i];
-                if (!IsFinite(point))
-                {
-                    return false;
-                }
-
-                minX = Math.Min(minX, point.x);
-                minY = Math.Min(minY, point.y);
-                maxX = Math.Max(maxX, point.x);
-                maxY = Math.Max(maxY, point.y);
-            }
-
-            minX -= padding;
-            minY -= padding;
-            maxX += padding;
-            maxY += padding;
-
-            double sizeX = Math.Max(maxX - minX, minSize);
-            double sizeY = Math.Max(maxY - minY, minSize);
-            maxX = minX + sizeX;
-            maxY = minY + sizeY;
-
-            if (!IsFiniteFloat(minX)
-                || !IsFiniteFloat(minY)
-                || !IsFiniteFloat(maxX)
-                || !IsFiniteFloat(maxY))
-            {
-                return false;
-            }
-
-            min = new float2((float)minX, (float)minY);
-            max = new float2((float)maxX, (float)maxY);
-            return true;
-        }
-
         private static bool IsFinite(float2 point)
         {
             return math.all(math.isfinite(point));
-        }
-
-        private static bool IsFiniteFloat(double value)
-        {
-            return double.IsFinite(value) && value >= -float.MaxValue && value <= float.MaxValue;
         }
     }
 
@@ -285,6 +140,8 @@ namespace Maro.UILineDrawer
         public readonly List<float> CumulativeLengths = new List<float>();
         private readonly List<float> _uniformArcLengthLookup = new List<float>();
 
+        public float2 Min { get; private set; }
+        public float2 Max { get; private set; }
         public float TotalLength { get; private set; }
         public bool IsClosed { get; private set; }
         public int Revision { get; private set; }
@@ -298,8 +155,7 @@ namespace Maro.UILineDrawer
             LineSamplingMode samplingMode,
             int subdivisions,
             int uniformSegmentsPerCurve,
-            UniformDistribution uniformDistribution,
-            float minSegmentLengthSq)
+            UniformDistribution uniformDistribution)
         {
             if (samplingMode == LineSamplingMode.Uniform)
             {
@@ -314,13 +170,10 @@ namespace Maro.UILineDrawer
             else
             {
                 BezierUtility.GenerateOptimizedSplinePoints(spline, Points, subdivisions);
-                PolylineUtility.CollapseDegeneratePoints(Points, minSegmentLengthSq);
             }
 
-            TotalLength = PolylineUtility.RebuildLengthCache(Points, CumulativeLengths);
-            IsClosed = spline.Closed
-                       && Points.Count >= 3
-                       && math.distancesq(Points[0], Points[Points.Count - 1]) <= minSegmentLengthSq;
+            TotalLength = RebuildLengthsAndBounds(samplingMode == LineSamplingMode.Adaptive);
+            IsClosed = spline.Closed && Points.Count >= 3 && Points[0].Equals(Points[Points.Count - 1]);
 
             if (!IsValid)
             {
@@ -331,6 +184,46 @@ namespace Maro.UILineDrawer
             }
 
             Revision++;
+        }
+
+        private float RebuildLengthsAndBounds(bool collapseDuplicates)
+        {
+            CumulativeLengths.Clear();
+            if (Points.Count < 2) return 0f;
+            if (CumulativeLengths.Capacity < Points.Count) CumulativeLengths.Capacity = Points.Count;
+
+            float2 previous = Points[0];
+            float2 min = previous;
+            float2 max = previous;
+            CumulativeLengths.Add(0f);
+            double length = 0d;
+
+            // Spline2D has already checked the control points against its coordinate limit.
+            for (int i = 1; i < Points.Count; i++)
+            {
+                float2 point = Points[i];
+                if (collapseDuplicates && point.Equals(previous)) continue;
+
+                double dx = (double)point.x - previous.x;
+                double dy = (double)point.y - previous.y;
+                length += Math.Sqrt(dx * dx + dy * dy);
+                if (i != CumulativeLengths.Count) Points[CumulativeLengths.Count] = point;
+                CumulativeLengths.Add((float)length);
+                if (point.x < min.x) min.x = point.x;
+                if (point.y < min.y) min.y = point.y;
+                if (point.x > max.x) max.x = point.x;
+                if (point.y > max.y) max.y = point.y;
+                previous = point;
+            }
+
+            if (Points.Count > CumulativeLengths.Count)
+            {
+                Points.RemoveRange(CumulativeLengths.Count, Points.Count - CumulativeLengths.Count);
+            }
+
+            Min = min;
+            Max = max;
+            return (float)length;
         }
     }
 }

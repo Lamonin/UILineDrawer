@@ -113,6 +113,37 @@ namespace Maro.UILineDrawer.Tests
 
         [UnityTest]
         [Category("Regression")]
+        public IEnumerator MovingLine_RespectsRectMaskAndRebuildsAfterUnclipping()
+        {
+            var mask = new GameObject("Mask", typeof(RectTransform), typeof(RectMask2D));
+            mask.transform.SetParent(_canvasObject.transform, false);
+            ((RectTransform)mask.transform).sizeDelta = new Vector2(40, 40);
+            _line.transform.SetParent(mask.transform, false);
+            _line.UpdatePoints(new[] { new BezierKnot2D(new float2(-50, 0)), new BezierKnot2D(new float2(50, 0)) });
+            yield return null;
+            Canvas.ForceUpdateCanvases();
+
+            Assert.IsTrue(Hit(0));
+            Assert.IsFalse(Hit(35));
+            _line.rectTransform.anchoredPosition = new Vector2(100, 0);
+            Canvas.ForceUpdateCanvases();
+            Assert.IsTrue(_line.canvasRenderer.cull);
+
+            _line.UpdatePoints(new[] { new BezierKnot2D(new float2(-110, 0)), new BezierKnot2D(new float2(-90, 0)) });
+            yield return null;
+            Canvas.ForceUpdateCanvases();
+            Assert.IsFalse(_line.canvasRenderer.cull);
+            Assert.IsTrue(Hit(-100));
+
+            bool Hit(float x)
+            {
+                var world = _line.rectTransform.TransformPoint(new Vector3(x, 0));
+                return _line.Raycast(RectTransformUtility.WorldToScreenPoint(null, world), null);
+            }
+        }
+
+        [UnityTest]
+        [Category("Regression")]
         public IEnumerator SplineMutationWhileDisabled_IsAppliedAfterReenable()
         {
             _line.UpdatePoints(

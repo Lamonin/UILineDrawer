@@ -49,45 +49,9 @@ namespace Maro.UILineDrawer
             if (fromMode == RaycastOffsetMode.Fixed
                 && toMode == RaycastOffsetMode.Normalized)
             {
-                float invLength = 1f / length;
-                startOffset *= invLength;
-                endOffset *= invLength;
+                startOffset = Mathf.Min(startOffset, length) / length;
+                endOffset = Mathf.Min(endOffset, length) / length;
             }
-        }
-
-        public static bool IsPointInsideRange(
-            RaycastOffsetMode offsetMode,
-            float startOffset,
-            float endOffset,
-            float normalizedT,
-            float distanceAlongLine,
-            float totalLength
-        )
-        {
-            if (offsetMode == RaycastOffsetMode.Normalized)
-            {
-                if (startOffset + endOffset >= 1f)
-                {
-                    return false;
-                }
-
-                return normalizedT >= startOffset && normalizedT <= (1f - endOffset);
-            }
-
-            if (totalLength <= 0f)
-            {
-                return false;
-            }
-
-            float clampedStartOffset = Mathf.Clamp(startOffset, 0f, totalLength);
-            float clampedEndOffset = Mathf.Clamp(endOffset, 0f, totalLength);
-            if (clampedStartOffset + clampedEndOffset >= totalLength)
-            {
-                return false;
-            }
-
-            return distanceAlongLine >= clampedStartOffset
-                   && distanceAlongLine <= (totalLength - clampedEndOffset);
         }
 
         public static bool TryGetDistanceRange(
@@ -116,13 +80,14 @@ namespace Maro.UILineDrawer
                     return false;
                 }
 
-                minDistance = startOffset * totalLength;
-                maxDistance = (1f - endOffset) * totalLength;
-                return true;
+                // Use the same rounded distances as an explicit switch to Fixed mode.
+                Convert(offsetMode, RaycastOffsetMode.Fixed, totalLength, ref startOffset, ref endOffset);
             }
-
-            startOffset = Mathf.Clamp(SanitizeNonNegative(startOffset), 0f, totalLength);
-            endOffset = Mathf.Clamp(SanitizeNonNegative(endOffset), 0f, totalLength);
+            else
+            {
+                startOffset = Mathf.Clamp(SanitizeNonNegative(startOffset), 0f, totalLength);
+                endOffset = Mathf.Clamp(SanitizeNonNegative(endOffset), 0f, totalLength);
+            }
             if (startOffset + endOffset >= totalLength)
             {
                 return false;

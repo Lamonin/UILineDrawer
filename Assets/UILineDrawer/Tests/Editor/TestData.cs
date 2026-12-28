@@ -41,6 +41,11 @@ namespace Maro.UILineDrawer.Tests
             base.OnPopulateMesh(vertexHelper);
         }
 
+        public void ApplyAnimationForTest()
+        {
+            base.OnDidApplyAnimationProperties();
+        }
+
         public void ValidateForTest()
         {
             base.OnValidate();
