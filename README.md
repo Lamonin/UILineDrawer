@@ -1,4 +1,4 @@
-# UILineDrawer (WIP)
+# UILineDrawer
 
 **UILineDrawer** is a Unity UI component for rendering smooth, high-quality lines directly inside the **Canvas** system.
 It is designed for precise visual output and accurate interaction, using optimized mesh generation and spline-based curves.
@@ -8,21 +8,9 @@ The component is built on top of the custom Bezier spline implementation and sup
 UILineDrawer was developed and production-tested in the
 [Д.И.В.О.](https://games.kruzhok.org/games_library/338) project (more in [Showcase](#showcase) section).
 
-<details open>
-    <summary>Line Example</summary>
+![Three-point UILineDrawer curve with editable Scene view handles](images/spline_editor.png)
 
-4 point spline with subdivision level 3 (gizmos enabled)
-
-![Line Example](images/example_1.png)
-
-</details>
-
-<details>
-    <summary>Mesh Generation</summary>
-
-![Line Mesh Example](images/mesh_example.gif)
-
-</details>
+Edit spline points and tangents directly in Unity's Scene view.
 
 ---
 
@@ -40,13 +28,13 @@ UILineDrawer was created to solve this limitation.
 
 - **Made for Canvas**: the component is designed for simple and effective operation within the Unity Canvas environment.
 
-  - **Mask Support**: full support for Rect2D and Mask masks.
+  - **Mask Support**: works with `RectMask2D` and UI `Mask`, including sprite-shaped masks.
 
-    ![Masks Example](images/mask_example.gif)
+    ![Animated, textured, and gradient lines inside UI masks](images/mask_example.gif)
 
-  - **Raycast Support**: full raycast support.
+  - **Raycast Support**: hit testing follows the sampled line and respects parent UI filters.
 
-    ![Raycast Example](images/raycast_example.gif)
+    ![The line changes color and reports position as the pointer moves over it](images/raycast_example.gif)
 
 - **Runtime API**: full C# API to add, remove, and modify spline points and visual properties at runtime.
 
@@ -56,17 +44,15 @@ UILineDrawer was created to solve this limitation.
 
 - **Two Sampling Modes**: adaptive geometry for efficient static lines, or fixed-topology uniform sampling for animated lines with gradients and textures.
 
-- **[Experimental] Material Support**: this is not necessary for my use cases, so this functionality has not been tested.
+  ![Uniform sampling and distribution settings in the Unity Inspector](images/uniform_sampling.png)
+
+- **Custom materials** are experimental.
 
 ---
 
 ## Dependencies
 
-This package depends on the following Unity packages:
-
-- **Mathematics** (`com.unity.mathematics`)
-
-Make sure it installed via the Package Manager if they not installed automatically.
+UILineDrawer requires Unity 2022.3 or later. Package Manager installs **Mathematics** (`com.unity.mathematics`) and **Unity UI** (`com.unity.ugui`) automatically.
 
 ---
 
@@ -77,8 +63,10 @@ https://github.com/Lamonin/UILineDrawer.git?path=/Assets/UILineDrawer#0.5.0
 ```
 
 1. Open **Window** → **Package Manager**.
-2. Press the + button, choose "**Add package from git URL...**"
-3. Enter url above and press **Add**.
+2. Click **+** and choose **Add package from git URL...**.
+3. Paste the URL above and press **Add**.
+
+To try the examples, open the package's **Samples** tab and import **UILineDrawer Examples**.
 
 ---
 
@@ -107,18 +95,16 @@ public class LineController : MonoBehaviour
 
     void Start()
     {
-        lineDrawer.AddPoint(new BezierKnot2D(new float2(-50, 0)));
-
-        lineDrawer.AddPoint(
+        lineDrawer.UpdatePoints(new[]
+        {
+            new BezierKnot2D(new float2(-50, 0)),
             new BezierKnot2D(
                 new float2(0, 50),
                 new float2(-25, 0),
-                new float2(25, 0),
-                0
-            )
-        );
-
-        lineDrawer.AddPoint(new BezierKnot2D(new float2(50, 0)));
+                new float2(25, 0)
+            ),
+            new BezierKnot2D(new float2(50, 0))
+        });
 
         lineDrawer.Thickness = 10f;
         lineDrawer.color = Color.red;
@@ -128,6 +114,14 @@ public class LineController : MonoBehaviour
 
 ---
 
+### Positions and interaction
+
+Points, widths and distances use the line's local Canvas units. `UpdatePoints` replaces the two default points. Reuse an array or list when animating a path.
+
+- Use `lineDrawer.TryGetPointAtDistance(lineDrawer.Length * 0.5f, out var position, out var normal)` to find the midpoint by distance along the rendered path.
+- `GetNormalizedPosition(localPoint)` returns the closest spline parameter for `Spline.Evaluate`. Each Bézier curve occupies the same parameter interval, even when their lengths differ.
+- Hit testing uses half the line width plus `RaycastExtraThickness`. Start and end offsets exclude part of the path from interaction. Set `OffsetMode` to `Normalized` for fractions of total length or `Fixed` for local distances.
+
 ## Configuration
 
 | Property                       | Description                                                                          |
@@ -135,10 +129,10 @@ public class LineController : MonoBehaviour
 | **Points**                     | Control points defining the spline curve.                                            |
 | **Closed**                     | Connects the final point back to the first point.                                     |
 | **Thickness**                  | Visual width of the line.                                                            |
-| **Sampling Mode**              | `Adaptive` minimizes geometry; `Uniform` keeps a stable, fixed sample topology.       |
+| **Sampling Mode**              | `Adaptive` adjusts density to curvature. `Uniform` uses a fixed segment count.       |
 | **Adaptive Quality**           | Curve accuracy used by `Adaptive` sampling.                                          |
 | **Uniform Segments Per Curve** | Fixed segment count per Bezier curve in `Uniform` mode. Defaults to 8.                |
-| **Uniform Distribution**       | `Parametric` favors animation speed; `Arc Length` favors equal spatial intervals.     |
+| **Uniform Distribution**       | `Parametric` spaces samples by parameter. `Arc Length` approximates equal distances. |
 | **Sprite**                     | Optional sprite texture used for the line.                                           |
 | **Tiling**                     | Controls texture repetition along the line path.                                     |
 | **Use Gradient / Gradient**    | Enables gradient coloring along the full line length.                                |
@@ -149,11 +143,11 @@ public class LineController : MonoBehaviour
 
 ## Known Limitations
 
-- **Work in Progress**: this package is actively developed. APIs and internal logic may change.
-
 - **2D UI Space Only**: the component is designed specifically for the Canvas (XY plane).
 
-- **Performance Trade-off**: `Adaptive` uses fewer vertices and suits mostly static or solid-color lines. `Uniform` uses a predictable vertex count. Its default `Parametric` distribution favors animated textures and gradients; `Arc Length` adds sampling work to produce more even spatial intervals.
+- **Geometry budget**: a single line can contain up to 32,000 sampled points (64,000 vertices). The component reduces sampling density to fit. A path with 32,000 or more curves cannot fit even at one segment per curve and produces an empty mesh. Leave extra room when using UI effects that duplicate vertices.
+
+- **Sampling**: `Adaptive` uses fewer vertices on straight sections. `Uniform` keeps a predictable vertex count. Its default `Parametric` distribution keeps samples at fixed curve parameters. `Arc Length` does more work to produce more even spatial intervals.
 
 ---
 
