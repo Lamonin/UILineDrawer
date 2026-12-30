@@ -6,6 +6,7 @@ using UnityEngine.UI;
 
 namespace Maro.UILineDrawer
 {
+    /// <summary>Renders an editable Bezier path in local Canvas space.</summary>
     [RequireComponent(typeof(CanvasRenderer))]
     [ExecuteAlways]
     public class UILineDrawer : MaskableGraphic
@@ -96,7 +97,7 @@ namespace Maro.UILineDrawer
 #endif
 
         /// <summary>
-        /// Gets the underlying spline used for drawing.
+        /// Edits to this live spline invalidate the rendered line automatically.
         /// </summary>
         public Spline2D Spline
         {
@@ -133,6 +134,19 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Number of editable knots, excluding the implicit closing point.</summary>
+        public int PointCount => Spline.Count;
+
+        /// <summary>Number of sampled centerline positions, including the seam of a closed path.</summary>
+        public int SampleCount
+        {
+            get
+            {
+                EnsureGeometry();
+                return _polyline.Points.Count;
+            }
+        }
+
         protected int GeometryCacheRevision => _polyline.Revision;
 
         /// <summary>
@@ -152,7 +166,7 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Gets or sets the adaptive sampling quality.
+        /// Adaptive sampling quality from 1 to 9. Higher values allow less deviation.
         /// </summary>
         public int Subdivisions
         {
@@ -199,7 +213,7 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Gets or sets the gradient used for the line color.
+        /// Gradient evaluated along the sampled path. Reassign it after editing its keys in place.
         /// </summary>
         public Gradient Gradient
         {
@@ -211,6 +225,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Optional sprite sampled along the line.</summary>
         public Sprite Sprite
         {
             get => m_Sprite;
@@ -223,6 +238,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Extra hit radius on either side of the visible line, in local units.</summary>
         public float RaycastExtraThickness
         {
             get => m_RaycastExtraThickness;
@@ -290,6 +306,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Changes offset units, keeping the hit interval when the path has length.</summary>
         public RaycastOffsetMode OffsetMode
         {
             get => m_RaycastOffsetMode;
@@ -304,6 +321,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Distance excluded from the start in the current offset mode.</summary>
         public float RaycastStartOffset
         {
             get => m_RaycastStartOffset;
@@ -315,6 +333,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Distance excluded from the end in the current offset mode.</summary>
         public float RaycastEndOffset
         {
             get => m_RaycastEndOffset;
@@ -326,6 +345,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Uses the material texture, the sprite texture, or a white fallback.</summary>
         public override Texture mainTexture
         {
             get
@@ -499,6 +519,7 @@ namespace Maro.UILineDrawer
             }
 
             m_Points ??= new List<BezierKnot2D>();
+            // Deserialization can replace the list while callers still hold the live spline.
             if (!ReferenceEquals(_spline.Knots, m_Points))
             {
                 _spline.BindKnots(m_Points);
@@ -788,9 +809,28 @@ namespace Maro.UILineDrawer
             RecalculateBounds();
         }
 
-        /// <summary>
-        /// Adds a new control point to the spline.
-        /// </summary>
+        /// <summary>Returns a copy of a knot by zero-based index. Use UpdatePoint to write it back.</summary>
+        /// <exception cref="System.ArgumentOutOfRangeException">The index is outside the knot list.</exception>
+        public BezierKnot2D GetPoint(int index) => Spline[index];
+
+        /// <summary>Returns false if the index is outside the editable knot list.</summary>
+        public bool TryGetPoint(int index, out BezierKnot2D point)
+        {
+            bool valid = (uint)index < (uint)PointCount;
+            point = valid ? m_Points[index] : default;
+            return valid;
+        }
+
+        /// <summary>Replaces the destination contents with a copy of the editable knots.</summary>
+        public void CopyPointsTo(List<BezierKnot2D> destination)
+        {
+            if (destination == null) throw new System.ArgumentNullException(nameof(destination));
+            EnsureSplineOwnership();
+            destination.Clear();
+            destination.AddRange(m_Points);
+        }
+
+        /// <summary>Appends a knot to the path.</summary>
         public void AddPoint(BezierKnot2D point)
         {
             EnsureSplineOwnership();
@@ -798,9 +838,29 @@ namespace Maro.UILineDrawer
             InvalidateGeometry();
         }
 
-        /// <summary>
-        /// Removes the control point at the specified index.
-        /// </summary>
+        /// <summary>Inserts a knot before the given index. PointCount appends it. Invalid indices return false.</summary>
+        public bool InsertPoint(int index, BezierKnot2D point)
+        {
+            if ((uint)index > (uint)PointCount) return false;
+            m_Points.Insert(index, point);
+            InvalidateGeometry();
+            return true;
+        }
+
+        /// <summary>Moves a knot and its handles to another index. Invalid indices return false.</summary>
+        public bool ReorderPoint(int fromIndex, int toIndex)
+        {
+            int count = PointCount;
+            if ((uint)fromIndex >= (uint)count || (uint)toIndex >= (uint)count) return false;
+            if (fromIndex == toIndex) return true;
+            var knot = m_Points[fromIndex];
+            m_Points.RemoveAt(fromIndex);
+            m_Points.Insert(toIndex, knot);
+            InvalidateGeometry();
+            return true;
+        }
+
+        /// <summary>Removes the knot at the given index. Invalid indices are ignored.</summary>
         public void RemovePoint(int index)
         {
             EnsureSplineOwnership();
@@ -809,9 +869,15 @@ namespace Maro.UILineDrawer
             InvalidateGeometry();
         }
 
-        /// <summary>
-        /// Updates the control point at the specified index.
-        /// </summary>
+        /// <summary>Clears the path while retaining its buffers, appearance and closed setting.</summary>
+        public void ClearPoints()
+        {
+            if (PointCount == 0) return;
+            m_Points.Clear();
+            InvalidateGeometry();
+        }
+
+        /// <summary>Replaces a knot and its handles. Invalid indices are ignored.</summary>
         public void UpdatePoint(int index, BezierKnot2D newPoint)
         {
             EnsureSplineOwnership();
@@ -820,10 +886,65 @@ namespace Maro.UILineDrawer
             InvalidateGeometry();
         }
 
-        /// <summary>
-        /// Replaces all control points with the provided collection.
-        /// </summary>
-        private void ReplacePoints(IReadOnlyList<BezierKnot2D> points, int count)
+        /// <summary>Moves one knot in local space, preserving its tangents and rotation.</summary>
+        public bool SetPointPosition(int index, Vector2 position)
+        {
+            if (!TryGetPoint(index, out var point)) return false;
+            point.Position = position;
+            UpdatePoint(index, point);
+            return true;
+        }
+
+        /// <summary>Sets the incoming and outgoing offsets before knot rotation. Invalid indices return false.</summary>
+        public bool SetPointTangents(int index, Vector2 tangentIn, Vector2 tangentOut)
+        {
+            if (!TryGetPoint(index, out var point)) return false;
+            point.TangentIn = tangentIn;
+            point.TangentOut = tangentOut;
+            UpdatePoint(index, point);
+            return true;
+        }
+
+        /// <summary>Sets the rotation of both handles in degrees. Invalid indices return false.</summary>
+        public bool SetPointRotation(int index, float degrees)
+        {
+            if (!TryGetPoint(index, out var point)) return false;
+            point.Rotation = degrees;
+            UpdatePoint(index, point);
+            return true;
+        }
+
+        /// <summary>Inserts a knot on a cubic segment without changing its shape. Requires 0 &lt; t &lt; 1.</summary>
+        public bool TrySplitCurve(int curveIndex, float t = 0.5f) => Spline.TrySplitCurve(curveIndex, t);
+
+        /// <summary>Reverses the drawing direction. Closed paths retain their starting knot.</summary>
+        public void ReversePoints() => Spline.Reverse();
+
+        /// <summary>Offsets all knots in local space without moving the RectTransform origin.</summary>
+        public void TranslatePoints(Vector2 offset)
+        {
+            int count = PointCount;
+            if (count == 0 || !IsFinite(offset) || offset.Equals(Vector2.zero)) return;
+            for (int i = 0; i < count; i++)
+            {
+                var knot = m_Points[i];
+                knot.Position += (float2)offset;
+                m_Points[i] = knot;
+            }
+            InvalidateGeometry();
+        }
+
+        /// <summary>Replaces the path with straight segments through local positions. Null clears the line.</summary>
+        public void SetPositions(IReadOnlyList<Vector2> positions)
+        {
+            EnsureSplineOwnership();
+            int count = positions?.Count ?? 0;
+            ResizePoints(count);
+            for (int i = 0; i < count; i++) m_Points[i] = new BezierKnot2D(positions[i]);
+            InvalidateGeometry();
+        }
+
+        private void ResizePoints(int count)
         {
             if (m_Points.Capacity < count)
             {
@@ -843,13 +964,9 @@ namespace Maro.UILineDrawer
                     m_Points.Add(default);
                 }
             }
-
-            for (int i = 0; i < count; i++)
-            {
-                m_Points[i] = points[i];
-            }
         }
 
+        /// <summary>Copies the supplied knots or clears the line for null. Reuse an array or list for animation.</summary>
         public void UpdatePoints(IEnumerable<BezierKnot2D> points)
         {
             EnsureSplineOwnership();
@@ -862,7 +979,9 @@ namespace Maro.UILineDrawer
 
             if (points is IReadOnlyList<BezierKnot2D> readOnlyPoints)
             {
-                ReplacePoints(readOnlyPoints, readOnlyPoints.Count);
+                int count = readOnlyPoints.Count;
+                ResizePoints(count);
+                for (int i = 0; i < count; i++) m_Points[i] = readOnlyPoints[i];
             }
             else
             {
@@ -873,6 +992,7 @@ namespace Maro.UILineDrawer
             InvalidateGeometry();
         }
 
+        /// <summary>Returns the nearest cubic spline parameter for a local point. Each curve spans an equal interval.</summary>
         public float GetNormalizedPosition(Vector2 point, int resolution = 10, int iterations = 5)
         {
             EnsureBounds();
@@ -888,7 +1008,8 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Evaluates the rendered polyline by physical arc length.
+        /// Returns the local position and left normal at a clamped distance along the sampled path.
+        /// Returns false for empty paths or non-finite distances.
         /// </summary>
         public bool TryGetPointAtDistance(float distance, out Vector2 position, out Vector2 normal)
         {
@@ -906,6 +1027,42 @@ namespace Maro.UILineDrawer
             return success;
         }
 
+        /// <summary>Replaces the destination contents with the rendered centerline in local space.</summary>
+        public void CopySampledPointsTo(List<Vector2> destination)
+        {
+            if (destination == null) throw new System.ArgumentNullException(nameof(destination));
+            int count = SampleCount;
+            destination.Clear();
+            if (destination.Capacity < count) destination.Capacity = count;
+            for (int i = 0; i < count; i++) destination.Add(_polyline.Points[i]);
+        }
+
+        /// <summary>Samples the rendered line at a clamped fraction of its length. Empty paths return false.</summary>
+        public bool TryGetPointAtNormalizedDistance(float fraction, out Vector2 position, out Vector2 normal)
+        {
+            float distance = float.IsFinite(fraction) ? Mathf.Clamp01(fraction) * Length : float.NaN;
+            return TryGetPointAtDistance(distance, out position, out normal);
+        }
+
+        /// <summary>
+        /// Projects a local point onto the sampled centerline. Distance is measured from the start.
+        /// Returns false for empty paths or non-finite inputs.
+        /// </summary>
+        public bool TryGetClosestPoint(Vector2 localPoint, out Vector2 position, out float distance)
+        {
+            EnsureGeometry();
+            return _polyline.TryGetClosestPoint(localPoint, out position, out distance);
+        }
+
+        /// <summary>Returns the active hit interval in local units before UI filtering, or false if empty.</summary>
+        public bool TryGetRaycastRange(out float start, out float end)
+        {
+            return RaycastOffsetUtility.TryGetDistanceRange(
+                m_RaycastOffsetMode, m_RaycastStartOffset, m_RaycastEndOffset, Length, out start, out end
+            );
+        }
+
+        /// <summary>Tests a screen point against the UI filters, hit radius and active distance range.</summary>
         public override bool Raycast(Vector2 sp, Camera eventCamera)
         {
             EnsureBounds();
@@ -930,14 +1087,7 @@ namespace Maro.UILineDrawer
                 return false;
             }
 
-            if (!RaycastOffsetUtility.TryGetDistanceRange(
-                    m_RaycastOffsetMode,
-                    m_RaycastStartOffset,
-                    m_RaycastEndOffset,
-                    _polyline.TotalLength,
-                    out float minDistance,
-                    out float maxDistance
-                ))
+            if (!TryGetRaycastRange(out float minDistance, out float maxDistance))
             {
                 return false;
             }

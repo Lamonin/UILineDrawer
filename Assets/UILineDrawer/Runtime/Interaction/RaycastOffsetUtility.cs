@@ -4,6 +4,7 @@ namespace Maro.UILineDrawer
 {
     internal static class RaycastOffsetUtility
     {
+        /// <summary>Clamps hit padding and exclusions to the selected units.</summary>
         public static void Sanitize(
             ref float raycastExtraThickness,
             RaycastOffsetMode offsetMode,
@@ -25,6 +26,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Converts exclusions using the sampled length when it is positive.</summary>
         public static void Convert(
             RaycastOffsetMode fromMode,
             RaycastOffsetMode toMode,
@@ -54,6 +56,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Returns the inclusive hit interval in local units, or false if fully excluded.</summary>
         public static bool TryGetDistanceRange(
             RaycastOffsetMode offsetMode,
             float startOffset,

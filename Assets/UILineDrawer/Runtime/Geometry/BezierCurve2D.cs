@@ -8,11 +8,16 @@ namespace Maro.UILineDrawer
     /// </summary>
     public readonly struct BezierCurve2D
     {
+        /// <summary>Start position.</summary>
         public readonly float2 P0;
+        /// <summary>Outgoing control point at the start.</summary>
         public readonly float2 P1;
+        /// <summary>Incoming control point at the end.</summary>
         public readonly float2 P2;
+        /// <summary>End position.</summary>
         public readonly float2 P3;
 
+        /// <summary>Creates a cubic curve from two endpoints and their absolute control points.</summary>
         public BezierCurve2D(float2 p0, float2 p1, float2 p2, float2 p3)
         {
             P0 = p0;
@@ -21,6 +26,7 @@ namespace Maro.UILineDrawer
             P3 = p3;
         }
 
+        /// <summary>Returns the curve position at a parameter clamped to [0, 1].</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public float2 Evaluate(float t)
         {
@@ -42,12 +48,12 @@ namespace Maro.UILineDrawer
             );
         }
 
+        /// <summary>Returns the unnormalized tangent at a parameter clamped to [0, 1].</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public float2 EvaluateDerivative(float t)
         {
             t = math.saturate(t);
             float rt = 1f - t;
-            // Derivative of Cubic Bezier: 3(1-t)^2(P1-P0) + 6(1-t)t(P2-P1) + 3t^2(P3-P2)
             return 3f * rt * rt * (P1 - P0) +
                    6f * rt * t * (P2 - P1) +
                    3f * t * t * (P3 - P2);

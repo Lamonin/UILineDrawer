@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Unity.Mathematics;
+using UnityEngine;
 
 namespace Maro.UILineDrawer
 {
@@ -22,6 +23,7 @@ namespace Maro.UILineDrawer
             return low - 1;
         }
 
+        /// <summary>Tests the eligible segments of a valid sampled path against a local hit radius.</summary>
         public static bool HitTest(
             List<float2> points, List<float> lengths, float2 point,
             float minDistance, float maxDistance, float radius)
@@ -81,6 +83,7 @@ namespace Maro.UILineDrawer
             return false;
         }
 
+        /// <summary>Samples a position and left normal at a clamped distance along a polyline.</summary>
         public static bool TryEvaluateDistance(
             List<float2> points,
             List<float> cumulativeLengths,
@@ -150,6 +153,40 @@ namespace Maro.UILineDrawer
                                && CumulativeLengths.Count == Points.Count
                                && TotalLength > 0f;
 
+        /// <summary>Projects onto the closest nonzero segment. Ties keep the earliest distance.</summary>
+        public bool TryGetClosestPoint(Vector2 point, out Vector2 position, out float distance)
+        {
+            position = default;
+            distance = 0f;
+            if (!float.IsFinite(point.x) || !float.IsFinite(point.y)) return false;
+
+            double best = double.PositiveInfinity;
+            for (int i = 1; i < Points.Count; i++)
+            {
+                float2 a = Points[i - 1];
+                float2 b = Points[i];
+                double dx = (double)b.x - a.x;
+                double dy = (double)b.y - a.y;
+                double lengthSq = dx * dx + dy * dy;
+                if (lengthSq == 0d) continue;
+
+                double x = (double)point.x - a.x;
+                double y = (double)point.y - a.y;
+                double t = math.saturate((x * dx + y * dy) / lengthSq);
+                x -= dx * t;
+                y -= dy * t;
+                double squared = x * x + y * y;
+                if (squared >= best) continue;
+
+                best = squared;
+                position = new Vector2((float)(a.x + dx * t), (float)(a.y + dy * t));
+                distance = math.lerp(CumulativeLengths[i - 1], CumulativeLengths[i], (float)t);
+                if (best == 0d) break;
+            }
+            return double.IsFinite(best);
+        }
+
+        /// <summary>Refreshes samples, lengths and bounds as a single cache revision.</summary>
         public void Rebuild(
             Spline2D spline,
             LineSamplingMode samplingMode,

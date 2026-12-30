@@ -5,6 +5,7 @@ using Unity.Mathematics;
 
 namespace Maro.UILineDrawer
 {
+    /// <summary>Samples cubic splines into reusable point buffers.</summary>
     public static class BezierUtility
     {
         private const int MaxRecursionDepth = 16;
@@ -253,6 +254,7 @@ namespace Maro.UILineDrawer
 
         private static int CalculateBudgetedMaxDepth(int curveCount)
         {
+            // A depth of d can emit 2^d segments per curve. Reserve one point for the start.
             int maxLeavesPerCurve = math.max(1, (MaxPolylinePoints - 1) / curveCount);
             int maxDepth = 0;
 

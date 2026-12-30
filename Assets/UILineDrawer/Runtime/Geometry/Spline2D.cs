@@ -6,7 +6,7 @@ using UnityEngine;
 namespace Maro.UILineDrawer
 {
     /// <summary>
-    /// A high-performance 2D Spline container using Unity.Mathematics.
+    /// An editable sequence of cubic Bezier curves with cached control points and length.
     /// </summary>
     public class Spline2D
     {
@@ -25,6 +25,7 @@ namespace Maro.UILineDrawer
         internal event Action Changed;
         internal List<BezierKnot2D> Knots => m_Knots;
 
+        /// <summary>Connects the last knot back to the first.</summary>
         public bool Closed
         {
             get => m_Closed;
@@ -38,6 +39,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Creates an empty, open spline.</summary>
         public Spline2D()
         {
             m_Knots = new List<BezierKnot2D>();
@@ -45,8 +47,10 @@ namespace Maro.UILineDrawer
             m_IsDirty = true;
         }
 
+        /// <summary>Number of knots, excluding any implicit closing segment.</summary>
         public int Count => m_Knots.Count;
 
+        /// <summary>Gets or replaces a knot by zero-based index. Write changes back to update the spline.</summary>
         public BezierKnot2D this[int index]
         {
             get => m_Knots[index];
@@ -57,6 +61,7 @@ namespace Maro.UILineDrawer
             }
         }
 
+        /// <summary>Copies the supplied knots, or clears the spline for null.</summary>
         public void SetKnots(List<BezierKnot2D> knots)
         {
             if (!ReferenceEquals(knots, m_Knots))
@@ -89,18 +94,21 @@ namespace Maro.UILineDrawer
             MarkCachesDirty();
         }
 
+        /// <summary>Appends a knot.</summary>
         public void Add(BezierKnot2D knot)
         {
             m_Knots.Add(knot);
             SetDirty();
         }
 
+        /// <summary>Replaces the knot at the given zero-based index.</summary>
         public void Update(int index, BezierKnot2D newKnot)
         {
             m_Knots[index] = newKnot;
             SetDirty();
         }
 
+        /// <summary>Truncates the spline or appends default knots. Negative sizes clear it.</summary>
         public void Resize(int newSize)
         {
             newSize = math.max(0, newSize);
@@ -117,6 +125,49 @@ namespace Maro.UILineDrawer
             }
 
             SetDirty();
+        }
+
+        /// <summary>Reverses the path and its tangents, keeping the first knot fixed on closed paths.</summary>
+        public void Reverse()
+        {
+            if (Count < 2) return;
+            int first = Closed ? 1 : 0;
+            m_Knots.Reverse(first, Count - first);
+            for (int i = 0; i < Count; i++)
+            {
+                var knot = m_Knots[i];
+                (knot.TangentIn, knot.TangentOut) = (knot.TangentOut, knot.TangentIn);
+                m_Knots[i] = knot;
+            }
+            SetDirty();
+        }
+
+        /// <summary>
+        /// Inserts a knot after the given curve's start without changing the cubic shape.
+        /// Returns false for an invalid curve or a parameter outside the open interval (0, 1).
+        /// </summary>
+        public bool TrySplitCurve(int curveIndex, float t = 0.5f)
+        {
+            if (!(t > 0f && t < 1f) || curveIndex < 0 || curveIndex >= GetCurveCount()) return false;
+
+            var curve = m_CachedCurves[curveIndex];
+            int next = (curveIndex + 1) % Count;
+            var start = m_Knots[curveIndex];
+            var end = m_Knots[next];
+
+            // De Casteljau gives the new handles in path space. The old handles
+            // only change length, so their knot-local rotations stay intact.
+            float2 middle = math.lerp(curve.P1, curve.P2, t);
+            float2 left = math.lerp(math.lerp(curve.P0, curve.P1, t), middle, t);
+            float2 right = math.lerp(middle, math.lerp(curve.P2, curve.P3, t), t);
+            float2 point = math.lerp(left, right, t);
+            start.TangentOut *= t;
+            end.TangentIn *= 1f - t;
+            m_Knots[curveIndex] = start;
+            m_Knots[next] = end;
+            m_Knots.Insert(curveIndex + 1, new BezierKnot2D(point, left - point, right - point));
+            SetDirty();
+            return true;
         }
 
         private void SetDirty()
@@ -207,6 +258,7 @@ namespace Maro.UILineDrawer
             m_IsDirty = false;
         }
 
+        /// <summary>Returns the number of valid cubic segments, including the closing segment.</summary>
         public int GetCurveCount()
         {
             EnsureCurveCache();
@@ -224,8 +276,8 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Evaluates the spline at a normalized position t (0.0 to 1.0).
-        /// Returns both the position and the 2D normal vector at that point.
+        /// Evaluates the position and left normal with equal parameter spans per curve.
+        /// The normal is zero where the derivative vanishes.
         /// </summary>
         public void Evaluate(float t, out float2 position, out float2 normal)
         {
@@ -239,13 +291,11 @@ namespace Maro.UILineDrawer
                 return;
             }
 
-            // Map global t to curve index and local t
             t = math.saturate(t);
             float totalT = t * curveCount;
             int index = (int)totalT;
             float localT = totalT - index;
 
-            // Handle end of spline edge case
             if (index >= curveCount)
             {
                 index = curveCount - 1;
@@ -255,14 +305,13 @@ namespace Maro.UILineDrawer
             var curve = m_CachedCurves[index];
             position = curve.Evaluate(localT);
 
-            // Calculate tangent, then rotate 90 degrees for normal (-y, x)
             float2 tangent = curve.EvaluateDerivative(localT);
             float2 perp = new float2(-tangent.y, tangent.x);
 
-            // NormalizeSafe handles zero-length tangents gracefully
             normal = math.normalizesafe(perp);
         }
 
+        /// <summary>Estimates length using equal parameter steps per curve. The last resolution is cached.</summary>
         public float GetLength(int resolutionPerCurve = 10)
         {
             if (resolutionPerCurve < 1) resolutionPerCurve = 1;
@@ -294,7 +343,7 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Finds the closest point on the spline to the specified target position.
+        /// Approximates the closest position on the cubic spline in local space.
         /// </summary>
         public Vector2 GetClosestPoint(Vector2 point, int resolution = 10, int iterations = 5)
         {
@@ -302,7 +351,7 @@ namespace Maro.UILineDrawer
         }
 
         /// <summary>
-        /// Finds the closest point on the spline to the specified target position and returns the position and normalized global t value via out parameters.
+        /// Approximates the closest position and its parameter for Evaluate. Each curve spans an equal interval.
         /// </summary>
         public Vector2 GetClosestPoint(Vector2 point, out float normalizedT, int resolution = 10, int iterations = 5)
         {
