@@ -46,7 +46,7 @@ UILineDrawer was created to solve this limitation.
 
   ![Uniform sampling and distribution settings in the Unity Inspector](images/uniform_sampling.png)
 
-- **Custom materials** are experimental.
+- **Custom materials** require a shader that supports stencil masking for `Mask` or rectangular clipping for `RectMask2D`.
 
 ---
 
