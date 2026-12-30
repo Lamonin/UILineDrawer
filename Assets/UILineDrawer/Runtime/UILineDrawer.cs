@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using Unity.Mathematics;
 using UnityEngine;
-using UnityEngine.Sprites;
 using UnityEngine.UI;
 
 namespace Maro.UILineDrawer
@@ -17,11 +16,7 @@ namespace Maro.UILineDrawer
         private const int MaxUniformSegmentsPerCurve = 256;
         private const int DefaultUniformSegmentsPerCurve = 8;
         private const float MinThickness = 0.1f;
-        private const float MiterLimit = 1.0f;
         private const float MinTiling = 0.01f;
-        private const float TilingFactor = 0.2f;
-        private const float MinMiterDot = 0.01f;
-        private const float RectWriteEpsilon = 0.001f;
 
         private static readonly List<UILineDrawer> s_BoundsRefreshQueue = new List<UILineDrawer>();
         private static readonly Canvas.WillRenderCanvases s_FlushBoundsRefreshQueue = FlushBoundsRefreshQueue;
@@ -82,7 +77,12 @@ namespace Maro.UILineDrawer
 
         private readonly Spline2D _spline = new Spline2D();
         private readonly SplinePolylineCache _polyline = new SplinePolylineCache();
-        private readonly List<float2> _joinOffsets = new List<float2>();
+        private readonly LineBoundsUtility _bounds = new LineBoundsUtility();
+        private readonly LineMeshBuilder _mesh = new LineMeshBuilder();
+        private List<BezierKnot2D> _replacement;
+        private int _lastHitSegment;
+        private float _lastBoundsPadding;
+        private float BoundsPadding => m_Thickness * LineMeshBuilder.MiterLimit + m_RaycastExtraThickness;
         private bool _isGeometryDirty = true;
         private bool _isBoundsDirty = true;
         private bool _isBoundsRefreshQueued;
@@ -208,6 +208,7 @@ namespace Maro.UILineDrawer
             {
                 if (m_UseGradient == value) return;
                 m_UseGradient = value;
+                _mesh.InvalidateGradient();
                 SetVerticesDirty();
             }
         }
@@ -221,11 +222,12 @@ namespace Maro.UILineDrawer
             set
             {
                 m_Gradient = value;
+                _mesh.InvalidateGradient();
                 SetVerticesDirty();
             }
         }
 
-        /// <summary>Optional sprite sampled along the line.</summary>
+        /// <summary>Optional sprite. Sub-sprites are limited to one tile to avoid sampling neighbors.</summary>
         public Sprite Sprite
         {
             get => m_Sprite;
@@ -364,6 +366,7 @@ namespace Maro.UILineDrawer
         {
             MigrateSerializedData();
             base.OnEnable();
+            _mesh.InvalidateGradient();
             SanitizeGeometryValues();
             SanitizeRaycastOffsets();
             EnsureSplineOwnership();
@@ -375,8 +378,28 @@ namespace Maro.UILineDrawer
             base.OnDidApplyAnimationProperties();
             SanitizeGeometryValues();
             SanitizeRaycastOffsets();
+            RefreshSerializedGeometry();
+        }
+
+        private void RefreshSerializedGeometry()
+        {
             EnsureSplineOwnership();
-            InvalidateGeometry();
+            if (!_spline.MatchesCachedCurves())
+                InvalidateGeometry();
+            else if (!_polyline.MatchesSampling(m_SamplingMode, m_Subdivisions,
+                         m_UniformSegmentsPerCurve, m_UniformDistribution))
+                InvalidateGeometry(markSplineCacheDirty: false);
+            else if (_lastBoundsPadding != BoundsPadding)
+                InvalidateBounds();
+        }
+
+        protected override void OnRectTransformDimensionsChange()
+        {
+            base.OnRectTransformDimensionsChange();
+            if (_bounds == null || _bounds.IsWriting || !isActiveAndEnabled) return;
+            _bounds.ResetEnvelope();
+            _isBoundsDirty = true;
+            ScheduleBoundsRefresh();
         }
 
         protected override void OnDisable()
@@ -403,10 +426,10 @@ namespace Maro.UILineDrawer
             try
             {
                 base.OnValidate();
+                _mesh.InvalidateGradient();
                 MigrateSerializedData();
                 SanitizeGeometryValues();
-                EnsureSplineOwnership();
-                InvalidateGeometry();
+                RefreshSerializedGeometry();
 
                 // Undo and prefab reverts can restore the mode and its already-converted values together.
                 if (_hasRaycastOffsetModeSnapshot
@@ -528,13 +551,13 @@ namespace Maro.UILineDrawer
             _spline.SetClosedWithoutNotification(m_Closed);
         }
 
-        private void OnSplineChanged()
+        private void OnSplineChanged(int changedIndex)
         {
             m_Closed = _spline.Closed;
-            InvalidateGeometry(markSplineCacheDirty: false);
+            InvalidateGeometry(false, changedIndex);
         }
 
-        private void InvalidateGeometry(bool markSplineCacheDirty = true)
+        private void InvalidateGeometry(bool markSplineCacheDirty = true, int changedIndex = -1)
         {
             if (markSplineCacheDirty)
             {
@@ -544,7 +567,7 @@ namespace Maro.UILineDrawer
             _isGeometryDirty = true;
             _isBoundsDirty = true;
             SetVerticesDirty();
-            QueueBoundsRefresh();
+            QueueBoundsRefresh(changedIndex);
         }
 
         private void InvalidateBounds()
@@ -553,17 +576,21 @@ namespace Maro.UILineDrawer
             QueueBoundsRefresh();
         }
 
-        private void QueueBoundsRefresh()
+        private void QueueBoundsRefresh(int changedIndex = -1)
         {
             if (!isActiveAndEnabled) return;
-
 #if UNITY_EDITOR
-            if (!_isInsideOnValidate)
+            if (_isInsideOnValidate)
+                _bounds.ResetEnvelope();
+            else
 #endif
-            {
-                ExpandBoundsForPendingGeometry();
-            }
+                _bounds.Expand(rectTransform, m_Points, changedIndex, BoundsPadding);
 
+            ScheduleBoundsRefresh();
+        }
+
+        private void ScheduleBoundsRefresh()
+        {
             if (_isBoundsRefreshQueued) return;
 
             _isBoundsRefreshQueued = true;
@@ -629,153 +656,9 @@ namespace Maro.UILineDrawer
             EnsureBounds();
         }
 
-        // GraphicRaycaster checks RectTransform.rect before it calls Raycast. Keep a
-        // conservative rect through the next canvas rebuild without flattening the spline.
-        private void ExpandBoundsForPendingGeometry()
-        {
-            if (m_Points == null || m_Points.Count < 2) return;
-
-            double minX = double.PositiveInfinity;
-            double minY = double.PositiveInfinity;
-            double maxX = double.NegativeInfinity;
-            double maxY = double.NegativeInfinity;
-
-            for (int i = 0; i < m_Points.Count; i++)
-            {
-                BezierKnot2D knot = m_Points[i];
-                if (!IsFinite(knot.Position)
-                    || !IsFinite(knot.TangentIn)
-                    || !IsFinite(knot.TangentOut)
-                    || !float.IsFinite(knot.Rotation))
-                {
-                    return;
-                }
-
-                // Any rotated tangent component is bounded by |x| + |y|.
-                double inRadius = System.Math.Abs((double)knot.TangentIn.x)
-                                  + System.Math.Abs((double)knot.TangentIn.y);
-                double outRadius = System.Math.Abs((double)knot.TangentOut.x)
-                                   + System.Math.Abs((double)knot.TangentOut.y);
-                double radius = System.Math.Max(inRadius, outRadius);
-                minX = System.Math.Min(minX, knot.Position.x - radius);
-                minY = System.Math.Min(minY, knot.Position.y - radius);
-                maxX = System.Math.Max(maxX, knot.Position.x + radius);
-                maxY = System.Math.Max(maxY, knot.Position.y + radius);
-            }
-
-            double padding = ((double)m_Thickness * MiterLimit)
-                             + m_RaycastExtraThickness
-                             + RectWriteEpsilon;
-            double extent = System.Math.Max(System.Math.Max(-minX, maxX), System.Math.Max(-minY, maxY));
-            padding = System.Math.Max(padding, extent * 5e-7d);
-            if (!double.IsFinite(padding) || padding < 0d) return;
-
-            minX -= padding;
-            minY -= padding;
-            maxX += padding;
-            maxY += padding;
-
-            Rect current = rectTransform.rect;
-            if (!float.IsFinite(current.xMin) || !float.IsFinite(current.yMin)
-                || !float.IsFinite(current.xMax) || !float.IsFinite(current.yMax))
-            {
-                return;
-            }
-
-            if (minX >= current.xMin && minY >= current.yMin
-                && maxX <= current.xMax && maxY <= current.yMax)
-            {
-                return;
-            }
-
-            minX = System.Math.Min(minX, current.xMin);
-            minY = System.Math.Min(minY, current.yMin);
-            maxX = System.Math.Max(maxX, current.xMax);
-            maxY = System.Math.Max(maxY, current.yMax);
-            if (minX < -float.MaxValue || minY < -float.MaxValue
-                || maxX > float.MaxValue || maxY > float.MaxValue
-                || maxX - minX > float.MaxValue || maxY - minY > float.MaxValue)
-            {
-                return;
-            }
-
-            SetRectBounds(
-                new float2((float)minX, (float)minY),
-                new float2((float)maxX, (float)maxY)
-            );
-        }
-
-        private void RecalculateBounds()
-        {
-            float padding = (m_Thickness * MiterLimit)
-                            + m_RaycastExtraThickness
-                            + RectWriteEpsilon;
-            if (!_polyline.IsValid)
-            {
-                var defaultSize = new Vector2(1f, 1f);
-                var defaultPivot = new Vector2(0.5f, 0.5f);
-
-                if (!Approximately(rectTransform.sizeDelta, defaultSize, RectWriteEpsilon))
-                {
-                    rectTransform.sizeDelta = defaultSize;
-                }
-
-                if (!Approximately(rectTransform.pivot, defaultPivot, RectWriteEpsilon))
-                {
-                    rectTransform.pivot = defaultPivot;
-                }
-
-                return;
-            }
-
-            // Preserve a representable width even when the path is far from the local origin.
-            float extent = math.cmax(math.max(-_polyline.Min, _polyline.Max));
-            padding = math.max(padding, extent * 5e-7f);
-            SetRectBounds(_polyline.Min - padding, _polyline.Max + padding);
-        }
-
-        private void SetRectBounds(float2 min, float2 max)
-        {
-            var size = max - min;
-            if (!IsFinite(size) || size.x <= 0f || size.y <= 0f) return;
-
-            var newPivot = new Vector2(-min.x / size.x, -min.y / size.y);
-            var newSize = new Vector2(size.x, size.y);
-
-            if (!IsFinite(new float2(newPivot.x, newPivot.y)))
-            {
-                newPivot = new Vector2(0.5f, 0.5f);
-            }
-
-            if (!Approximately(rectTransform.rect.size, newSize, RectWriteEpsilon))
-            {
-                rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, newSize.x);
-                rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, newSize.y);
-            }
-
-            // Pivot is normalized. Compare the displacement in local units.
-            if (!Approximately(Vector2.Scale(rectTransform.pivot - newPivot, newSize), Vector2.zero, RectWriteEpsilon))
-            {
-                rectTransform.pivot = newPivot;
-            }
-        }
-
-        private static bool Approximately(Vector2 a, Vector2 b, float epsilon)
-        {
-            return (a - b).sqrMagnitude <= epsilon * epsilon;
-        }
-
         private static bool IsFinite(float2 p)
         {
             return float.IsFinite(p.x) && float.IsFinite(p.y);
-        }
-
-        private static bool IsFinite(Color value)
-        {
-            return float.IsFinite(value.r)
-                   && float.IsFinite(value.g)
-                   && float.IsFinite(value.b)
-                   && float.IsFinite(value.a);
         }
 
         private static float SanitizeAtLeast(float value, float minimum)
@@ -795,7 +678,8 @@ namespace Maro.UILineDrawer
                 m_UniformSegmentsPerCurve,
                 m_UniformDistribution
             );
-            _joinOffsets.Clear();
+            _mesh.InvalidateGeometry();
+            _lastHitSegment = 0;
             _isGeometryDirty = false;
             _isBoundsDirty = true;
         }
@@ -806,7 +690,8 @@ namespace Maro.UILineDrawer
             if (!_isBoundsDirty) return;
 
             _isBoundsDirty = false;
-            RecalculateBounds();
+            _lastBoundsPadding = BoundsPadding;
+            _bounds.Refresh(rectTransform, _polyline, _lastBoundsPadding);
         }
 
         /// <summary>Returns a copy of a knot by zero-based index. Use UpdatePoint to write it back.</summary>
@@ -833,9 +718,7 @@ namespace Maro.UILineDrawer
         /// <summary>Appends a knot to the path.</summary>
         public void AddPoint(BezierKnot2D point)
         {
-            EnsureSplineOwnership();
-            m_Points.Add(point);
-            InvalidateGeometry();
+            Spline.Add(point);
         }
 
         /// <summary>Inserts a knot before the given index. PointCount appends it. Invalid indices return false.</summary>
@@ -882,8 +765,7 @@ namespace Maro.UILineDrawer
         {
             EnsureSplineOwnership();
             if (index < 0 || index >= m_Points.Count) return;
-            m_Points[index] = newPoint;
-            InvalidateGeometry();
+            _spline[index] = newPoint;
         }
 
         /// <summary>Moves one knot in local space, preserving its tangents and rotation.</summary>
@@ -939,9 +821,32 @@ namespace Maro.UILineDrawer
         {
             EnsureSplineOwnership();
             int count = positions?.Count ?? 0;
-            ResizePoints(count);
-            for (int i = 0; i < count; i++) m_Points[i] = new BezierKnot2D(positions[i]);
+            if (positions == null || positions is Vector2[] || positions.GetType() == typeof(List<Vector2>))
+            {
+                ResizePoints(count);
+                for (int i = 0; i < count; i++) m_Points[i] = new BezierKnot2D(positions[i]);
+            }
+            else
+            {
+                var buffer = ReplacementBuffer();
+                for (int i = 0; i < count; i++) buffer.Add(new BezierKnot2D(positions[i]));
+                ReplaceFromBuffer(buffer);
+            }
             InvalidateGeometry();
+        }
+
+        // Custom indexers and iterators may read this line or throw during enumeration.
+        private List<BezierKnot2D> ReplacementBuffer()
+        {
+            _replacement ??= new List<BezierKnot2D>();
+            _replacement.Clear();
+            return _replacement;
+        }
+
+        private void ReplaceFromBuffer(List<BezierKnot2D> buffer)
+        {
+            (m_Points, _replacement) = (buffer, m_Points);
+            _spline.BindKnots(m_Points);
         }
 
         private void ResizePoints(int count)
@@ -970,25 +875,17 @@ namespace Maro.UILineDrawer
         public void UpdatePoints(IEnumerable<BezierKnot2D> points)
         {
             EnsureSplineOwnership();
-            if (points == null)
+            if (points == null || points is BezierKnot2D[] || points.GetType() == typeof(List<BezierKnot2D>))
             {
                 m_Points.Clear();
-                InvalidateGeometry();
-                return;
-            }
-
-            if (points is IReadOnlyList<BezierKnot2D> readOnlyPoints)
-            {
-                int count = readOnlyPoints.Count;
-                ResizePoints(count);
-                for (int i = 0; i < count; i++) m_Points[i] = readOnlyPoints[i];
+                if (points != null) m_Points.AddRange(points);
             }
             else
             {
-                m_Points.Clear();
-                m_Points.AddRange(points);
+                var buffer = ReplacementBuffer();
+                buffer.AddRange(points);
+                ReplaceFromBuffer(buffer);
             }
-
             InvalidateGeometry();
         }
 
@@ -996,7 +893,7 @@ namespace Maro.UILineDrawer
         public float GetNormalizedPosition(Vector2 point, int resolution = 10, int iterations = 5)
         {
             EnsureBounds();
-            if (!_polyline.IsValid || _spline.Count < 2)
+            if (_spline.Count < 2)
             {
                 return 0f;
             }
@@ -1087,14 +984,18 @@ namespace Maro.UILineDrawer
                 return false;
             }
 
-            if (!TryGetRaycastRange(out float minDistance, out float maxDistance))
+            float minDistance = 0f;
+            float maxDistance = _polyline.TotalLength;
+            if ((m_RaycastStartOffset != 0f || m_RaycastEndOffset != 0f)
+                && !RaycastOffsetUtility.TryGetDistanceRange(m_RaycastOffsetMode, m_RaycastStartOffset,
+                    m_RaycastEndOffset, _polyline.TotalLength, out minDistance, out maxDistance))
             {
                 return false;
             }
 
             return PolylineUtility.HitTest(
                 _polyline.Points, _polyline.CumulativeLengths, point,
-                minDistance, maxDistance, m_Thickness * 0.5f + m_RaycastExtraThickness
+                minDistance, maxDistance, m_Thickness * 0.5f + m_RaycastExtraThickness, ref _lastHitSegment
             );
         }
 
@@ -1102,127 +1003,8 @@ namespace Maro.UILineDrawer
         {
             vh.Clear();
             EnsureGeometry();
-            CreateMesh(vh);
-        }
-
-        private void CreateMesh(VertexHelper vh)
-        {
-            if (!_polyline.IsValid || _polyline.Points.Count > BezierUtility.MaxPolylinePoints)
-            {
-                return;
-            }
-
-            UIVertex vertex = UIVertex.simpleVert;
-            Color baseColor = color;
-            Vector4 uvBounds = (m_Sprite != null)
-                ? DataUtility.GetOuterUV(m_Sprite)
-                : new Vector4(0, 0, 1, 1);
-            bool useGradient = m_UseGradient && m_Gradient != null;
-            double terminalU = uvBounds.x + ((double)_polyline.TotalLength * m_Tiling * TilingFactor);
-            if (!IsFinite(baseColor)
-                || !double.IsFinite(terminalU)
-                || terminalU < -float.MaxValue
-                || terminalU > float.MaxValue)
-            {
-                return;
-            }
-
-            float uvScale = m_Tiling * TilingFactor;
-            if (_joinOffsets.Count == 0) RebuildJoinOffsets();
-            float halfThickness = m_Thickness * 0.5f;
-            vertex.color = baseColor;
-
-            for (int i = 0; i < _polyline.Points.Count; i++)
-            {
-                float2 current = _polyline.Points[i];
-                float2 offset = _joinOffsets[i] * halfThickness;
-                float distance = _polyline.CumulativeLengths[i];
-                float u = uvBounds.x + (distance * uvScale);
-                if (useGradient)
-                {
-                    Color vertexColor = m_Gradient.Evaluate(distance / _polyline.TotalLength);
-                    if (!IsFinite(vertexColor))
-                    {
-                        vh.Clear();
-                        return;
-                    }
-
-                    vertex.color = vertexColor;
-                }
-
-                vertex.position = new Vector3(current.x + offset.x, current.y + offset.y);
-                vertex.uv0 = new Vector4(u, uvBounds.w);
-                vh.AddVert(vertex);
-
-                vertex.position = new Vector3(current.x - offset.x, current.y - offset.y);
-                vertex.uv0 = new Vector4(u, uvBounds.y);
-                vh.AddVert(vertex);
-
-                int pair = i * 2;
-                if (pair > 0)
-                {
-                    vh.AddTriangle(pair - 2, pair, pair - 1);
-                    vh.AddTriangle(pair - 1, pair, pair + 1);
-                }
-            }
-        }
-
-        // Store offsets in half-width units so color, texture and width changes reuse them.
-        private void RebuildJoinOffsets()
-        {
-            List<float2> points = _polyline.Points;
-            if (_joinOffsets.Capacity < points.Count) _joinOffsets.Capacity = points.Count;
-            float2 incoming = default;
-            if (_polyline.IsClosed)
-            {
-                for (int i = points.Count - 2; i >= 0; i--)
-                {
-                    if (TryGetNormal(points[i], points[0], out incoming)) break;
-                }
-            }
-
-            for (int i = 0; i < points.Count - 1; i++)
-            {
-                if (!TryGetNormal(points[i], points[i + 1], out float2 outgoing)) continue;
-
-                float2 offset = _joinOffsets.Count == 0 && !_polyline.IsClosed
-                    ? outgoing
-                    : CalculateJoinOffset(incoming, outgoing);
-                // Preserve topology across repeated uniform samples without a zero-length tangent.
-                while (_joinOffsets.Count <= i) _joinOffsets.Add(offset);
-                incoming = outgoing;
-            }
-
-            float2 end = _polyline.IsClosed && _joinOffsets.Count > 0 ? _joinOffsets[0] : incoming;
-            while (_joinOffsets.Count < points.Count) _joinOffsets.Add(end);
-        }
-
-        private static bool TryGetNormal(float2 from, float2 to, out float2 normal)
-        {
-            float dx = to.x - from.x;
-            float dy = to.y - from.y;
-            float lengthSq = dx * dx + dy * dy;
-            if (lengthSq <= 0f)
-            {
-                normal = default;
-                return false;
-            }
-
-            float inverse = math.rsqrt(lengthSq);
-            normal = new float2(-dy * inverse, dx * inverse);
-            return true;
-        }
-
-        private static float2 CalculateJoinOffset(float2 incoming, float2 outgoing)
-        {
-            float2 miter = incoming + outgoing;
-            float lengthSq = math.lengthsq(miter);
-            if (lengthSq <= 1e-6f) return incoming;
-
-            float inverse = math.rsqrt(lengthSq);
-            float dot = math.dot(miter, incoming) * inverse;
-            if (dot <= MinMiterDot) return incoming;
-            return miter * (inverse * math.min(1f / dot, 2f * MiterLimit));
+            _mesh.Populate(vh, _polyline, color, m_Sprite, m_Tiling, m_Thickness,
+                m_UseGradient ? m_Gradient : null, m_SamplingMode);
         }
     }
 }

@@ -22,7 +22,7 @@ namespace Maro.UILineDrawer
         private bool m_IsLengthDirty;
         private bool m_Closed = false;
 
-        internal event Action Changed;
+        internal event Action<int> Changed;
         internal List<BezierKnot2D> Knots => m_Knots;
 
         /// <summary>Connects the last knot back to the first.</summary>
@@ -57,7 +57,7 @@ namespace Maro.UILineDrawer
             set
             {
                 m_Knots[index] = value;
-                SetDirty();
+                SetDirty(index);
             }
         }
 
@@ -98,14 +98,13 @@ namespace Maro.UILineDrawer
         public void Add(BezierKnot2D knot)
         {
             m_Knots.Add(knot);
-            SetDirty();
+            SetDirty(Count - 1);
         }
 
         /// <summary>Replaces the knot at the given zero-based index.</summary>
         public void Update(int index, BezierKnot2D newKnot)
         {
-            m_Knots[index] = newKnot;
-            SetDirty();
+            this[index] = newKnot;
         }
 
         /// <summary>Truncates the spline or appends default knots. Negative sizes clear it.</summary>
@@ -170,10 +169,10 @@ namespace Maro.UILineDrawer
             return true;
         }
 
-        private void SetDirty()
+        private void SetDirty(int changedIndex = -1)
         {
             MarkCachesDirty();
-            Changed?.Invoke();
+            Changed?.Invoke(changedIndex);
         }
 
         private void MarkCachesDirty()
@@ -193,7 +192,7 @@ namespace Maro.UILineDrawer
 
         private static float2 RotateTangent(float2 tangent, float rotationDeg)
         {
-            if (math.lengthsq(tangent) <= 1e-12f) return tangent;
+            if (rotationDeg == 0f || math.lengthsq(tangent) <= 1e-12f) return tangent;
 
             float angle = NormalizeAngleDeg(rotationDeg);
             if (math.abs(angle) <= 1e-5f) return tangent;
@@ -204,6 +203,34 @@ namespace Maro.UILineDrawer
                 (cos * tangent.x) - (sin * tangent.y),
                 (sin * tangent.x) + (cos * tangent.y)
             );
+        }
+
+        private bool TryBuildCurve(int index, out BezierCurve2D curve)
+        {
+            var start = m_Knots[index];
+            var end = m_Knots[(index + 1) % Count];
+            curve = new BezierCurve2D(
+                start.Position,
+                start.Position + RotateTangent(start.TangentOut, start.Rotation),
+                end.Position + RotateTangent(end.TangentIn, end.Rotation),
+                end.Position
+            );
+            return float.IsFinite(start.Rotation) && float.IsFinite(end.Rotation) && IsFinite(curve);
+        }
+
+        // Serialized edits bypass the indexer. Compare only on validation or animation callbacks.
+        internal bool MatchesCachedCurves()
+        {
+            int count = Count < 2 ? 0 : Closed ? Count : Count - 1;
+            if (m_IsDirty || count != m_CachedCurves.Count) return false;
+            for (int i = 0; i < count; i++)
+            {
+                if (!TryBuildCurve(i, out var curve)) return false;
+                var cached = m_CachedCurves[i];
+                if (!curve.P0.Equals(cached.P0) || !curve.P1.Equals(cached.P1)
+                    || !curve.P2.Equals(cached.P2) || !curve.P3.Equals(cached.P3)) return false;
+            }
+            return true;
         }
 
         private void EnsureCurveCache()
@@ -223,33 +250,10 @@ namespace Maro.UILineDrawer
 
             for (int i = 0; i < curveCount; i++)
             {
-                int nextIndex = (i + 1) % knotCount;
-
-                var startKnot = m_Knots[i];
-                var endKnot = m_Knots[nextIndex];
-
-                if (!float.IsFinite(startKnot.Rotation) || !float.IsFinite(endKnot.Rotation))
+                if (!TryBuildCurve(i, out var curve))
                 {
                     m_CachedCurves.Clear();
-                    m_IsDirty = false;
-                    return;
-                }
-
-                float2 tOut = RotateTangent(startKnot.TangentOut, startKnot.Rotation);
-                float2 tIn = RotateTangent(endKnot.TangentIn, endKnot.Rotation);
-
-                var curve = new BezierCurve2D(
-                    startKnot.Position,
-                    startKnot.Position + tOut,
-                    endKnot.Position + tIn,
-                    endKnot.Position
-                );
-
-                if (!IsFinite(curve))
-                {
-                    m_CachedCurves.Clear();
-                    m_IsDirty = false;
-                    return;
+                    break;
                 }
 
                 m_CachedCurves.Add(curve);
@@ -433,8 +437,8 @@ namespace Maro.UILineDrawer
 
         private static bool IsSafe(float2 point)
         {
-            return math.all(math.isfinite(point))
-                   && math.cmax(math.abs(point)) <= MaxSafeCoordinate;
+            return point.x >= -MaxSafeCoordinate && point.x <= MaxSafeCoordinate
+                   && point.y >= -MaxSafeCoordinate && point.y <= MaxSafeCoordinate;
         }
     }
 }

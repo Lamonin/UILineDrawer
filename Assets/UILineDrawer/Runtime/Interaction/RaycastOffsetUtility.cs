@@ -78,7 +78,7 @@ namespace Maro.UILineDrawer
             {
                 startOffset = Mathf.Clamp01(SanitizeFinite(startOffset));
                 endOffset = Mathf.Clamp01(SanitizeFinite(endOffset));
-                if (startOffset + endOffset >= 1f)
+                if (ConsumesLine(startOffset, endOffset, 1f))
                 {
                     return false;
                 }
@@ -91,7 +91,7 @@ namespace Maro.UILineDrawer
                 startOffset = Mathf.Clamp(SanitizeNonNegative(startOffset), 0f, totalLength);
                 endOffset = Mathf.Clamp(SanitizeNonNegative(endOffset), 0f, totalLength);
             }
-            if (startOffset + endOffset >= totalLength)
+            if (ConsumesLine(startOffset, endOffset, totalLength))
             {
                 return false;
             }
@@ -99,6 +99,12 @@ namespace Maro.UILineDrawer
             minDistance = startOffset;
             maxDistance = totalLength - endOffset;
             return true;
+        }
+
+        private static bool ConsumesLine(float start, float end, float length)
+        {
+            // Complementary decimal offsets can leave a one-ULP gap after conversion.
+            return length - ((double)start + end) <= length * 1.1920929e-7;
         }
 
         private static float SanitizeNonNegative(float value)
