@@ -1044,7 +1044,7 @@ RectTransform:
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
   m_AnchoredPosition: {x: 0, y: 156.99}
-  m_SizeDelta: {x: 242.5081, y: 78.5775}
+  m_SizeDelta: {x: 314, y: 78.5775}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!114 &1261461525
 MonoBehaviour:
@@ -1205,9 +1205,9 @@ MonoBehaviour:
     key5: {r: 0, g: 0, b: 0, a: 0}
     key6: {r: 0, g: 0, b: 0, a: 0}
     key7: {r: 0, g: 0, b: 0, a: 0}
-    ctime0: 0
+    ctime0: 19661
     ctime1: 32768
-    ctime2: 65535
+    ctime2: 45875
     ctime3: 0
     ctime4: 0
     ctime5: 0
