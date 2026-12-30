@@ -48,6 +48,7 @@ namespace Maro.UILineDrawer.RuntimePerformanceTests
 
         private IEnumerator Start()
         {
+            bool written = false;
             int previousVSync = QualitySettings.vSyncCount;
             int previousTargetFrameRate = Application.targetFrameRate;
             var report = new StandaloneBaselineReport
@@ -76,6 +77,10 @@ namespace Maro.UILineDrawer.RuntimePerformanceTests
                 yield return MeasureCanvasScenario(report.measurements, "Canvas.Static", false);
                 yield return MeasureCanvasScenario(report.measurements, "Canvas.Dynamic", true);
 
+                // A failed nested coroutine may return control without publishing any metrics.
+                if (report.measurements.Count != 23)
+                    throw new InvalidOperationException("Incomplete standalone benchmark.");
+
                 string directory = Path.GetDirectoryName(OutputPath);
                 if (!string.IsNullOrEmpty(directory))
                 {
@@ -83,13 +88,14 @@ namespace Maro.UILineDrawer.RuntimePerformanceTests
                 }
 
                 File.WriteAllText(OutputPath, JsonUtility.ToJson(report, true));
+                written = true;
                 Debug.Log($"UILineDrawer standalone baseline written to {OutputPath}");
             }
             finally
             {
                 QualitySettings.vSyncCount = previousVSync;
                 Application.targetFrameRate = previousTargetFrameRate;
-                Application.Quit(string.IsNullOrEmpty(report.error) ? 0 : 1);
+                Application.Quit(written ? 0 : 1);
             }
         }
 
@@ -455,7 +461,6 @@ namespace Maro.UILineDrawer.RuntimePerformanceTests
         public int screenWidth;
         public int screenHeight;
         public bool developmentBuild;
-        public string error;
         public List<StandaloneBaselineMeasurement> measurements;
     }
 
