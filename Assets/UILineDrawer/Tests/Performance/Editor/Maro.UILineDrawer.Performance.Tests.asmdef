@@ -1,0 +1,38 @@
+{
+    "name": "Maro.UILineDrawer.Performance.Tests",
+    "rootNamespace": "Maro.UILineDrawer.PerformanceTests",
+    "references": [
+        "GUID:63e5c9efca8a5c943b4c4dc03f75b6bc",
+        "GUID:d8b63aba1907145bea998dd612889d6b",
+        "Unity.PerformanceTesting"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS",
+        "MARO_UILINEDRAWER_TEST_FRAMEWORK",
+        "MARO_UILINEDRAWER_PERFORMANCE_TESTS"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.test-framework",
+            "expression": "1.0.0",
+            "define": "MARO_UILINEDRAWER_TEST_FRAMEWORK"
+        },
+        {
+            "name": "com.unity.test-framework.performance",
+            "expression": "1.0.0",
+            "define": "MARO_UILINEDRAWER_PERFORMANCE_TESTS"
+        }
+    ],
+    "noEngineReferences": false,
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ]
+}

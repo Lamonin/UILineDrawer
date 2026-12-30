@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine;
@@ -6,658 +8,464 @@ using UnityEngine.UIElements;
 
 namespace Maro.UILineDrawer
 {
-    [CustomEditor(typeof(UILineDrawer))]
+    /// <summary>Edits line geometry, rendering and pointer interaction in the Inspector and Scene view.</summary>
+    [CustomEditor(typeof(UILineDrawer)), CanEditMultipleObjects]
     public class UILineDrawerEditor : Editor
     {
-        private UILineDrawer _target;
-
-        private enum TangentMode
-        {
-            Free,
-            Mirror
-        }
-
-        private TangentMode _tangentMode = TangentMode.Free;
-        private Transform _transform;
-
         private const string ShowGizmosKey = "Maro.UILineDrawer.ShowGizmos";
         private const string TangentModeKey = "Maro.UILineDrawer.TangentMode";
+        private enum TangentMode { Free, Mirror }
 
-        private const float KnotHandleSize = 0.12f;
-        private const float TangentHandleSize = 0.08f;
-        private const float ZeroTangentOffset = 0.2f;
-        private const float ZeroTangentSizeFactor = 0.6f;
-        private const float LineThickness = 2.0f;
-
-        private readonly Color _lineColor = Color.cyan;
-        private readonly Color _positionColor = Color.yellow;
-        private readonly Color _rotationColor = new Color(1f, 0.5f, 0f, 0.7f);
-        private readonly Color _tangentInColor = Color.green;
-        private readonly Color _tangentOutColor = Color.blue;
-        private readonly Color _raycastOffsetColor = Color.red;
+        private static event Action<UILineDrawer, int> PointSelected;
+        private UILineDrawer _line;
+        private string _selectionKey;
+        private int _selected;
+        private TangentMode _tangentMode;
+        private Action _refreshPoint;
+        private readonly List<Vector2> _samples = new List<Vector2>();
+        private Vector3[] _preview = Array.Empty<Vector3>();
 
         private void OnEnable()
         {
-            _target = target as UILineDrawer;
-            _transform = _target != null ? _target.transform : null;
+            _line = targets.Length == 1 ? (UILineDrawer)target : null;
+            if (_line == null) return;
+
+            // Undo can recreate the editor. Locked inspectors can also have their own editor instance.
+            _selectionKey = "Maro.UILineDrawer.SelectedPoint." + _line.GetInstanceID();
+            _selected = SessionState.GetInt(_selectionKey, 0);
+            _tangentMode = (TangentMode)SessionState.GetInt(TangentModeKey, 0);
+            PointSelected += OnPointSelected;
         }
 
+        private void OnDisable()
+        {
+            PointSelected -= OnPointSelected;
+            _refreshPoint = null;
+        }
+
+        /// <summary>Builds the serialized UI Toolkit inspector for one or more lines.</summary>
         public override VisualElement CreateInspectorGUI()
         {
             var root = new VisualElement();
+            root.AddToClassList("line-inspector");
+            string script = AssetDatabase.GetAssetPath(MonoScript.FromScriptableObject(this));
+            var styles = AssetDatabase.LoadAssetAtPath<StyleSheet>(Path.ChangeExtension(script, ".uss"));
+            if (styles != null) root.styleSheets.Add(styles);
 
-            var pointsProp = serializedObject.FindProperty("m_Points");
-            var colorProp = serializedObject.FindProperty("m_Color");
-            var useGradientProp = serializedObject.FindProperty("m_UseGradient");
-            var gradientProp = serializedObject.FindProperty("m_Gradient");
-            var spriteProp = serializedObject.FindProperty("m_Sprite");
-            var tilingProp = serializedObject.FindProperty("m_Tiling");
-            var materialProp = serializedObject.FindProperty("m_Material");
-            var thicknessProp = serializedObject.FindProperty("m_Thickness");
-            var subdivisionsProp = serializedObject.FindProperty("m_Subdivisions");
-            var raycastTargetProp = serializedObject.FindProperty("m_RaycastTarget");
-            var maskableProp = serializedObject.FindProperty("m_Maskable");
-            var raycastExtraThicknessProp = serializedObject.FindProperty("m_RaycastExtraThickness");
-            var raycastOffsetModeProp = serializedObject.FindProperty("m_RaycastOffsetMode");
-            var raycastStartOffsetProp = serializedObject.FindProperty("m_RaycastStartOffset");
-            var raycastEndOffsetProp = serializedObject.FindProperty("m_RaycastEndOffset");
+            var path = Section(root, "Path");
+            Field(path, "m_Closed", "Closed", "Connect the final point to the first.");
+            Field(path, "m_Thickness", "Thickness", "Full width in local Canvas units.");
+            if (_line != null) BuildPointEditor(path);
+            else Note(path, "Select a single line to edit its points and Scene handles.");
 
-            root.Add(CreateHeader("Path Configuration", 0, 2));
-            root.Add(new PropertyField(pointsProp) { tooltip = "The list of points defining the shape of the path." });
-            root.Add(new PropertyField(thicknessProp) { tooltip = "The visual width of the path." });
-            root.Add(new PropertyField(subdivisionsProp) { tooltip = "The number of segments between points for smoother curves." });
-
-            root.Add(CreateHeader("Appearance", 4, 2));
-
-            var colorModeDropdown = new DropdownField(
-                "Color Mode",
-                new List<string> { "Solid Color", "Gradient" },
-                useGradientProp.boolValue ? 1 : 0
-            );
-            colorModeDropdown.AddToClassList(DropdownField.alignedFieldUssClassName);
-
-            var solidColorField = new PropertyField(colorProp)
-                { label = "Color", tooltip = "Solid color applied to the path when Color Mode is set to Solid." };
-            var gradientField = new PropertyField(gradientProp)
-                { label = "Gradient", tooltip = "Gradient applied across the path length. This takes priority over solid color when enabled." };
-
-            var colorContainer = new VisualElement();
-            colorContainer.Add(colorModeDropdown);
-            colorContainer.Add(solidColorField);
-            colorContainer.Add(gradientField);
-            root.Add(colorContainer);
-
-            root.Add(new PropertyField(materialProp) { tooltip = "Optional. Custom material to override the default path rendering." });
-            root.Add(new PropertyField(spriteProp) { tooltip = "Optional. Sprite used as a texture along the path." });
-            root.Add(new PropertyField(tilingProp) { tooltip = "Controls how many times the texture repeats along the path length." });
-
-            UpdateColorMode(useGradientProp.boolValue ? "Gradient" : "Solid Color");
-            colorModeDropdown.RegisterValueChangedCallback(evt => UpdateColorMode(evt.newValue));
-
-            root.Add(CreateHeader("Interaction", 4, 2));
-            root.Add(new PropertyField(raycastTargetProp) { tooltip = "Whether this path can be hit by UI pointer events." });
-
-            var raycastOptionsContainer = new VisualElement { style = { paddingLeft = 15 } };
-            raycastOptionsContainer.Add(
-                new PropertyField(raycastExtraThicknessProp)
-                    { tooltip = "Increases the hit detection area beyond the visual thickness." }
-            );
-            var raycastOffsetModeField = new PropertyField(raycastOffsetModeProp)
-            {
-                tooltip = "Select how start and end offsets are interpreted."
-            };
-            var raycastStartOffsetField = new PropertyField(raycastStartOffsetProp);
-            var raycastEndOffsetField = new PropertyField(raycastEndOffsetProp);
-            var normalizedRangeSlider = new MinMaxSlider("Raycast Range (0..1)", 0f, 1f, 0f, 1f)
-            {
-                tooltip = "Active normalized raycast interval. Left handle = start side, right handle = end side."
-            };
-            var suppressNormalizedRangeSliderChange = false;
-
-            normalizedRangeSlider.RegisterValueChangedCallback(evt =>
-            {
-                if (suppressNormalizedRangeSliderChange) return;
-
-                raycastStartOffsetProp.floatValue = Mathf.Clamp01(evt.newValue.x);
-                raycastEndOffsetProp.floatValue = Mathf.Clamp01(1f - evt.newValue.y);
-                serializedObject.ApplyModifiedProperties();
-            });
-
-            raycastOptionsContainer.Add(raycastOffsetModeField);
-            raycastOptionsContainer.Add(raycastStartOffsetField);
-            raycastOptionsContainer.Add(raycastEndOffsetField);
-            raycastOptionsContainer.Add(normalizedRangeSlider);
-            root.Add(raycastOptionsContainer);
-            root.Add(new PropertyField(maskableProp) { tooltip = "Whether the path is affected by UI Mask components." });
-
-            ToggleRaycastOptions(raycastTargetProp.boolValue);
-            UpdateRaycastOffsetControls();
-            root.TrackPropertyValue(raycastTargetProp, prop => ToggleRaycastOptions(prop.boolValue));
-            root.TrackPropertyValue(raycastOffsetModeProp, _ => UpdateRaycastOffsetControls());
-            root.TrackPropertyValue(raycastStartOffsetProp, _ => UpdateNormalizedRangeSlider());
-            root.TrackPropertyValue(raycastEndOffsetProp, _ => UpdateNormalizedRangeSlider());
-
-            root.Add(
-                new VisualElement
-                {
-                    style =
-                    {
-                        height = 1, marginTop = 4, marginBottom = 4, backgroundColor = new Color(0.5f, 0.5f, 0.5f, 0.5f)
-                    }
-                }
-            );
-
-            var gizmoBtn = new Button { style = { height = 25 } };
-            var helpBox = new HelpBox(
-                "Controls:\n" +
-                "• Drag Point: Move Position\n" +
-                "• Drag Orange Ring: Rotate\n" +
-                "• Hold SHIFT + Drag: Edit Tangents",
-                HelpBoxMessageType.Info
-            );
-
-            root.Add(gizmoBtn);
-            root.Add(helpBox);
-
-            var tangentModeContainer = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
-
-            var tangentModeLabel = new Label("Tangent Mode");
-            tangentModeLabel.style.minWidth = 100;
-
-            var tangentModeFreeButton = new Button
-            {
-                text = "Free",
-                style =
-                {
-                    flexGrow = 1,
-                    marginRight = 2
-                }
-            };
-            tangentModeFreeButton.AddToClassList("toggle-button");
-
-            var tangentModeMirrorButton = new Button
-            {
-                text = "Mirror",
-                style =
-                {
-                    flexGrow = 1,
-                    marginLeft = 2
-                }
-            };
-            tangentModeMirrorButton.AddToClassList("toggle-button");
-
-            _tangentMode = (TangentMode)SessionState.GetInt(TangentModeKey, 0);
-
-            tangentModeFreeButton.clicked += () =>
-            {
-                if (_tangentMode == TangentMode.Free) return;
-                _tangentMode = TangentMode.Free;
-                SessionState.SetInt(TangentModeKey, (int)_tangentMode);
-                UpdateTangentModeButtons(_tangentMode);
-            };
-
-            tangentModeMirrorButton.clicked += () =>
-            {
-                if (_tangentMode == TangentMode.Mirror) return;
-                _tangentMode = TangentMode.Mirror;
-                SessionState.SetInt(TangentModeKey, (int)_tangentMode);
-                UpdateTangentModeButtons(_tangentMode);
-            };
-
-            UpdateTangentModeButtons(_tangentMode);
-
-            tangentModeContainer.Add(tangentModeLabel);
-            tangentModeContainer.Add(tangentModeFreeButton);
-            tangentModeContainer.Add(tangentModeMirrorButton);
-
-            var areGizmosVisible = SessionState.GetBool(ShowGizmosKey, true);
-            tangentModeContainer.style.display = areGizmosVisible ? DisplayStyle.Flex : DisplayStyle.None;
-
-            root.Add(tangentModeContainer);
-
-            UpdateButtonState();
-            gizmoBtn.clicked += () =>
-            {
-                var currentState = SessionState.GetBool(ShowGizmosKey, true);
-                SessionState.SetBool(ShowGizmosKey, !currentState);
-                UpdateButtonState();
-                SceneView.RepaintAll();
-
-                tangentModeContainer.style.display = !currentState ? DisplayStyle.Flex : DisplayStyle.None;
-            };
-
+            BuildSampling(Section(root, "Sampling"));
+            BuildAppearance(Section(root, "Appearance"));
+            BuildInteraction(Section(root, "Interaction"));
+            if (_line != null) BuildSceneOptions(Section(root, "Scene handles", false));
             return root;
+        }
 
-            void UpdateTangentModeButtons(TangentMode tangentMode)
+        private static Foldout Section(VisualElement parent, string title, bool open = true)
+        {
+            var section = new Foldout { text = title, value = open, viewDataKey = "UILineDrawer." + title };
+            section.AddToClassList("line-section");
+            parent.Add(section);
+            return section;
+        }
+
+        private PropertyField Field(VisualElement parent, string path, string label, string hint = null)
+        {
+            var field = new PropertyField(serializedObject.FindProperty(path), label) { name = path, tooltip = hint };
+            parent.Add(field);
+            return field;
+        }
+
+        private static Label Note(VisualElement parent, string text)
+        {
+            var label = new Label(text);
+            label.AddToClassList("line-note");
+            parent.Add(label);
+            return label;
+        }
+
+        private static void Show(VisualElement element, bool visible)
+        {
+            element.EnableInClassList("line-hidden", !visible);
+        }
+
+        private static Button Command(VisualElement parent, string label, string hint, Action action)
+        {
+            var button = new Button(action) { text = label, tooltip = hint };
+            parent.Add(button);
+            return button;
+        }
+
+        private void BuildPointEditor(VisualElement parent)
+        {
+            var summary = Note(parent, "");
+            summary.name = "pathSummary";
+            var selector = new SliderInt("Point index", 0, 1) { name = "pointIndex", showInputField = true };
+            selector.AddToClassList(SliderInt.alignedFieldUssClassName);
+            selector.RegisterValueChangedCallback(e => SelectPoint(e.newValue));
+            parent.Add(selector);
+
+            var details = new VisualElement { name = "pointDetails" };
+            parent.Add(details);
+            var position = VectorField("Position");
+            var mode = new EnumField("Tangents", _tangentMode);
+            mode.AddToClassList(EnumField.alignedFieldUssClassName);
+            details.Add(mode);
+            mode.RegisterValueChangedCallback(e =>
             {
-                var activeColor = new Color(0.6f, 0.6f, 0.6f, 0.6f);
-                var inactiveColor = new Color(0.5f, 0.5f, 0.5f, 0.5f);
+                _tangentMode = (TangentMode)e.newValue;
+                SessionState.SetInt(TangentModeKey, (int)_tangentMode);
+            });
+            var incoming = VectorField("Tangent in");
+            var outgoing = VectorField("Tangent out");
+            var rotation = new FloatField("Rotation") { tooltip = "Rotate both handles in degrees." };
+            rotation.AddToClassList(FloatField.alignedFieldUssClassName);
+            details.Add(rotation);
 
-                if (tangentMode == TangentMode.Free)
+            position.RegisterValueChangedCallback(e => Edit("Move line point", () => _line.SetPointPosition(_selected, e.newValue)));
+            incoming.RegisterValueChangedCallback(e => SetTangent(true, e.newValue));
+            outgoing.RegisterValueChangedCallback(e => SetTangent(false, e.newValue));
+            rotation.RegisterValueChangedCallback(e => Edit("Rotate line point", () => _line.SetPointRotation(_selected, e.newValue)));
+
+            var order = new VisualElement();
+            order.AddToClassList("line-row");
+            details.Add(order);
+            var earlier = Command(order, "Move earlier", "Move this point before its neighbor.", () => Reorder(-1));
+            var later = Command(order, "Move later", "Move this point after its neighbor.", () => Reorder(1));
+            Command(order, "Straighten", "Reset both handles on this point.", () =>
+                Edit("Straighten line point", () => _line.SetPointTangents(_selected, Vector2.zero, Vector2.zero)));
+
+            var actions = new VisualElement();
+            actions.AddToClassList("line-row");
+            parent.Add(actions);
+            Command(actions, "Append", "Extend the path past its last point.", Append);
+            var split = Command(actions, "Split", "Bisect the outgoing curve, keeping its shape.", () =>
+                Edit("Split line curve", () => { if (_line.TrySplitCurve(_selected)) _selected++; }));
+            var remove = Command(actions, "Remove", "Remove the selected point.", () =>
+                Edit("Remove line point", () => _line.RemovePoint(_selected)));
+            var reverse = Command(actions, "Reverse", "Reverse direction and keep the selected point.", () =>
+                Edit("Reverse line", () =>
                 {
-                    tangentModeFreeButton.style.backgroundColor = activeColor;
-                    tangentModeFreeButton.style.unityFontStyleAndWeight = FontStyle.Bold;
-                    tangentModeMirrorButton.style.backgroundColor = inactiveColor;
-                    tangentModeMirrorButton.style.unityFontStyleAndWeight = FontStyle.Normal;
-                }
-                else
-                {
-                    tangentModeFreeButton.style.backgroundColor = inactiveColor;
-                    tangentModeFreeButton.style.unityFontStyleAndWeight = FontStyle.Normal;
-                    tangentModeMirrorButton.style.backgroundColor = activeColor;
-                    tangentModeMirrorButton.style.unityFontStyleAndWeight = FontStyle.Bold;
-                }
+                    _line.ReversePoints();
+                    if (!_line.Closed) _selected = _line.PointCount - 1 - _selected;
+                    else if (_selected != 0) _selected = _line.PointCount - _selected;
+                }));
+
+            _refreshPoint = Refresh;
+            Refresh();
+            parent.TrackSerializedObjectValue(serializedObject, _ => Refresh());
+
+            Vector2Field VectorField(string label)
+            {
+                var field = new Vector2Field(label);
+                field.AddToClassList(Vector2Field.alignedFieldUssClassName);
+                details.Add(field);
+                return field;
             }
 
-            void UpdateButtonState()
+            void Refresh()
             {
-                var areGizmosVisible = SessionState.GetBool(ShowGizmosKey, true);
-                if (areGizmosVisible)
-                {
-                    gizmoBtn.text = "Hide Gizmos";
-                    gizmoBtn.style.backgroundColor = new Color(0.8f, 0.2f, 0.2f, 1f);
-                    gizmoBtn.style.color = Color.white;
-                    helpBox.style.display = DisplayStyle.Flex;
-                }
-                else
-                {
-                    gizmoBtn.text = "Show Gizmos";
-                    gizmoBtn.style.backgroundColor = new Color(0.2f, 0.6f, 0.2f, 1f);
-                    gizmoBtn.style.color = Color.white;
-                    helpBox.style.display = DisplayStyle.None;
-                }
-            }
+                if (_line == null) return;
+                int count = _line.PointCount;
+                _selected = Mathf.Clamp(_selected, 0, Mathf.Max(0, count - 1));
+                selector.highValue = Mathf.Max(1, count - 1);
+                selector.SetValueWithoutNotify(_selected);
+                Show(selector, count > 1);
+                Show(details, count > 0);
+                earlier.SetEnabled(_selected > 0);
+                later.SetEnabled(_selected + 1 < count);
+                remove.SetEnabled(count > 0);
+                reverse.SetEnabled(count > 1);
+                split.SetEnabled(_selected < _line.Spline.GetCurveCount());
 
-            void ToggleRaycastOptions(bool isEnabled)
-            {
-                raycastOptionsContainer.style.display = isEnabled ? DisplayStyle.Flex : DisplayStyle.None;
-            }
-
-            void UpdateRaycastOffsetControls()
-            {
-                bool isFixed = raycastOffsetModeProp.enumValueIndex == (int)RaycastOffsetMode.Fixed;
-                if (isFixed)
-                {
-                    raycastStartOffsetField.label = "Raycast Start Offset (Units)";
-                    raycastStartOffsetField.tooltip = "Exclude pointer hits near the line start using Canvas local units.";
-                    raycastEndOffsetField.label = "Raycast End Offset (Units)";
-                    raycastEndOffsetField.tooltip = "Exclude pointer hits near the line end using Canvas local units.";
-                    raycastStartOffsetField.style.display = DisplayStyle.Flex;
-                    raycastEndOffsetField.style.display = DisplayStyle.Flex;
-                    normalizedRangeSlider.style.display = DisplayStyle.None;
-                }
-                else
-                {
-                    raycastStartOffsetField.label = "Raycast Start Offset (Normalized)";
-                    raycastStartOffsetField.tooltip = "Exclude pointer hits near the line start (0..1 of total length).";
-                    raycastEndOffsetField.label = "Raycast End Offset (Normalized)";
-                    raycastEndOffsetField.tooltip = "Exclude pointer hits near the line end (0..1 of total length).";
-                    raycastStartOffsetField.style.display = DisplayStyle.None;
-                    raycastEndOffsetField.style.display = DisplayStyle.None;
-                    normalizedRangeSlider.style.display = DisplayStyle.Flex;
-                    UpdateNormalizedRangeSlider();
-                }
-            }
-
-            void UpdateNormalizedRangeSlider()
-            {
-                if (raycastOffsetModeProp.enumValueIndex == (int)RaycastOffsetMode.Fixed) return;
-
-                float startOffset = Mathf.Clamp01(raycastStartOffsetProp.floatValue);
-                float endOffset = Mathf.Clamp01(raycastEndOffsetProp.floatValue);
-
-                float rangeMin = startOffset;
-                float rangeMax = 1f - endOffset;
-                if (rangeMax < rangeMin)
-                {
-                    rangeMax = rangeMin;
-                }
-
-                suppressNormalizedRangeSliderChange = true;
-                normalizedRangeSlider.SetValueWithoutNotify(new Vector2(rangeMin, rangeMax));
-                suppressNormalizedRangeSliderChange = false;
-            }
-
-            void UpdateColorMode(string mode)
-            {
-                bool isGradient = mode == "Gradient";
-                if (useGradientProp.boolValue != isGradient)
-                {
-                    useGradientProp.boolValue = isGradient;
-                    serializedObject.ApplyModifiedProperties();
-                }
-
-                solidColorField.style.display = isGradient ? DisplayStyle.None : DisplayStyle.Flex;
-                gradientField.style.display = isGradient ? DisplayStyle.Flex : DisplayStyle.None;
+                int samples = _line.SampleCount;
+                summary.text = count < 2 ? "Add at least two points to draw a line."
+                    : samples == 0 ? "No geometry. Check point positions, tangents and curve count."
+                    : $"{count} points, {_line.Length:0.##} units, {samples} samples";
+                if (!_line.TryGetPoint(_selected, out var knot)) return;
+                position.SetValueWithoutNotify(knot.Position);
+                incoming.SetValueWithoutNotify(knot.TangentIn);
+                outgoing.SetValueWithoutNotify(knot.TangentOut);
+                rotation.SetValueWithoutNotify(knot.Rotation);
             }
         }
 
-        private static Label CreateHeader(string text, float mt = 0, float mb = 0)
+        private void BuildSampling(VisualElement parent)
         {
-            return new Label(text)
+            Field(parent, "m_SamplingMode", "Mode", "Adapt to curve shape or keep a fixed number of segments.");
+            var quality = new SliderInt("Adaptive quality", 1, 9) { bindingPath = "m_Subdivisions", showInputField = true };
+            quality.AddToClassList(SliderInt.alignedFieldUssClassName);
+            parent.Add(quality);
+            var segments = Field(parent, "m_UniformSegmentsPerCurve", "Segments", "Request 1 to 256 segments per curve, within the vertex budget.");
+            var distribution = Field(parent, "m_UniformDistribution", "Distribution", "Parametric keeps fixed parameters. Arc Length evens out spacing.");
+            var mode = serializedObject.FindProperty("m_SamplingMode");
+            Refresh(mode);
+            parent.TrackPropertyValue(mode, Refresh);
+
+            void Refresh(SerializedProperty property)
             {
-                style =
-                {
-                    unityFontStyleAndWeight = FontStyle.Bold,
-                    marginTop = mt,
-                    marginBottom = mb,
-                }
-            };
+                bool uniform = property.intValue == (int)LineSamplingMode.Uniform;
+                bool mixed = property.hasMultipleDifferentValues;
+                Show(quality, mixed || !uniform);
+                Show(segments, mixed || uniform);
+                Show(distribution, mixed || uniform);
+            }
+        }
+
+        private void BuildAppearance(VisualElement parent)
+        {
+            Field(parent, "m_UseGradient", "Use gradient");
+            var color = Field(parent, "m_Color", "Color");
+            var gradient = Field(parent, "m_Gradient", "Gradient", "Evaluated by distance along the entire path.");
+            Field(parent, "m_Sprite", "Sprite");
+            Field(parent, "m_Tiling", "Tiling", "Texture repetition per five local units.");
+            var textureNote = Note(parent, "Sub-sprites use at most one tile. For repeats, use a standalone texture with Wrap Mode set to Repeat.");
+            var sprite = serializedObject.FindProperty("m_Sprite");
+            RefreshSprite(sprite);
+            parent.TrackPropertyValue(sprite, RefreshSprite);
+            Field(parent, "m_Material", "Material");
+            Field(parent, "m_Maskable", "Maskable");
+            void RefreshSprite(SerializedProperty property)
+            {
+                var value = property.objectReferenceValue as Sprite;
+                Vector4 uv = value != null ? UnityEngine.Sprites.DataUtility.GetOuterUV(value) : default;
+                Show(textureNote, !property.hasMultipleDifferentValues && value != null
+                    && (uv.x > 0f || uv.y > 0f || uv.z < 1f || uv.w < 1f));
+            }
+
+            var useGradient = serializedObject.FindProperty("m_UseGradient");
+            Refresh(useGradient);
+            parent.TrackPropertyValue(useGradient, Refresh);
+
+            void Refresh(SerializedProperty property)
+            {
+                Show(color, property.hasMultipleDifferentValues || !property.boolValue);
+                Show(gradient, property.hasMultipleDifferentValues || property.boolValue);
+            }
+        }
+
+        private void BuildInteraction(VisualElement parent)
+        {
+            Field(parent, "m_RaycastTarget", "Raycast target");
+            var options = new VisualElement { name = "raycastOptions" };
+            parent.Add(options);
+            Field(options, "m_RaycastExtraThickness", "Extra radius", "Additional hit area on each side in local units.");
+            Field(options, "m_RaycastOffsetMode", "Offset mode", "Normalized uses fractions of the line. Fixed uses local units.");
+            Field(options, "m_RaycastStartOffset", "Start offset", "Exclude this distance from the start.");
+            Field(options, "m_RaycastEndOffset", "End offset", "Exclude this distance from the end.");
+            var range = new MinMaxSlider("Active range", 0f, 1f, 0f, 1f) { name = "activeRange" };
+            range.AddToClassList(MinMaxSlider.alignedFieldUssClassName);
+            options.Add(range);
+            var warning = Note(options, "The offsets exclude the entire line.");
+            var enabled = serializedObject.FindProperty("m_RaycastTarget");
+            var mode = serializedObject.FindProperty("m_RaycastOffsetMode");
+            var start = serializedObject.FindProperty("m_RaycastStartOffset");
+            var end = serializedObject.FindProperty("m_RaycastEndOffset");
+            range.RegisterValueChangedCallback(e =>
+            {
+                start.floatValue = e.newValue.x;
+                end.floatValue = 1f - e.newValue.y;
+                serializedObject.ApplyModifiedProperties();
+            });
+            Refresh();
+            parent.TrackSerializedObjectValue(serializedObject, _ => Refresh());
+
+            void Refresh()
+            {
+                Show(options, enabled.boolValue || enabled.hasMultipleDifferentValues);
+                bool normalized = !mode.hasMultipleDifferentValues && mode.intValue == (int)RaycastOffsetMode.Normalized;
+                Show(range, normalized && !start.hasMultipleDifferentValues && !end.hasMultipleDifferentValues);
+                if (normalized)
+                    range.SetValueWithoutNotify(new Vector2(start.floatValue, Mathf.Max(start.floatValue, 1f - end.floatValue)));
+                Show(warning, _line != null && _line.Length > 0f && !_line.TryGetRaycastRange(out _, out _));
+            }
+        }
+
+        private static void BuildSceneOptions(VisualElement parent)
+        {
+            var toggle = new Toggle("Show handles") { value = SessionState.GetBool(ShowGizmosKey, true) };
+            toggle.AddToClassList(Toggle.alignedFieldUssClassName);
+            parent.Add(toggle);
+            var help = Note(parent, "Drag a point to move it, its green or blue handles to bend the curve, or the ring to rotate both handles.");
+            toggle.RegisterValueChangedCallback(e =>
+            {
+                SessionState.SetBool(ShowGizmosKey, e.newValue);
+                Refresh();
+                SceneView.RepaintAll();
+            });
+            Refresh();
+
+            void Refresh()
+            {
+                Show(help, toggle.value);
+            }
+        }
+
+        private void SelectPoint(int index)
+        {
+            index = Mathf.Clamp(index, 0, Mathf.Max(0, _line.PointCount - 1));
+            SessionState.SetInt(_selectionKey, index);
+            PointSelected?.Invoke(_line, index);
+            SceneView.RepaintAll();
+        }
+
+        private void OnPointSelected(UILineDrawer line, int index)
+        {
+            if (_line != line) return;
+            _selected = index;
+            _refreshPoint?.Invoke();
+        }
+
+        private void Reorder(int delta)
+        {
+            Edit("Reorder line points", () =>
+            {
+                if (_line.ReorderPoint(_selected, _selected + delta)) _selected += delta;
+            });
+        }
+
+        private void Append()
+        {
+            int count = _line.PointCount;
+            Vector2 position = count == 0 ? Vector2.zero : (Vector2)_line.GetPoint(count - 1).Position;
+            Vector2 step = count < 2 ? Vector2.zero : position - (Vector2)_line.GetPoint(count - 2).Position;
+            if (count > 0) position += step == Vector2.zero ? Vector2.right * 50f : step;
+            Edit("Append line point", () =>
+            {
+                _line.AddPoint(new BezierKnot2D(position));
+                _selected = count;
+            });
+        }
+
+        private void SetTangent(bool incoming, Vector2 value)
+        {
+            var knot = _line.GetPoint(_selected);
+            bool mirror = _tangentMode == TangentMode.Mirror;
+            if (incoming) knot.TangentIn = value;
+            else knot.TangentOut = value;
+            if (mirror)
+            {
+                if (incoming) knot.TangentOut = -value;
+                else knot.TangentIn = -value;
+            }
+            Edit("Edit line tangent", () => _line.UpdatePoint(_selected, knot));
+        }
+
+        private void Edit(string label, Action change)
+        {
+            // Scene handles share these actions. Unity only allows direct target edits in OnSceneGUI.
+            Undo.RecordObject(_line, label);
+            change();
+            PrefabUtility.RecordPrefabInstancePropertyModifications(_line);
+            SelectPoint(_selected);
         }
 
         private void OnSceneGUI()
         {
-            if (_target == null || _transform == null) return;
-            if (!SessionState.GetBool(ShowGizmosKey, true)) return;
+            if (_line == null || !SessionState.GetBool(ShowGizmosKey, true)) return;
+            int count = _line.PointCount;
+            if (count == 0) return;
+            _selected = Mathf.Clamp(_selected, 0, count - 1);
 
-            var isShiftHeld = (Event.current.modifiers & EventModifiers.Shift) != 0;
-
-            serializedObject.UpdateIfRequiredOrScript();
-
-            var pointsProp = serializedObject.FindProperty("m_Points");
-            DrawConnections(pointsProp);
-
-            DrawRaycastOffsets();
-
-            for (var i = 0; i < pointsProp.arraySize; i++)
+            using (new Handles.DrawingScope(Color.cyan))
             {
-                DrawAndEditKnot(pointsProp, i, isShiftHeld);
-            }
-
-            serializedObject.ApplyModifiedProperties();
-        }
-
-        private void DrawRaycastOffsets()
-        {
-            var raycastTargetProp = serializedObject.FindProperty("m_RaycastTarget");
-            if (raycastTargetProp != null && !raycastTargetProp.boolValue) return;
-
-            var startOffset = serializedObject.FindProperty("m_RaycastStartOffset").floatValue;
-            var endOffset = serializedObject.FindProperty("m_RaycastEndOffset").floatValue;
-            var offsetMode = (RaycastOffsetMode)serializedObject
-                .FindProperty("m_RaycastOffsetMode")
-                .enumValueIndex;
-
-            var spline = _target.Spline;
-            if (spline == null || spline.Count < 2) return;
-
-            if (offsetMode == RaycastOffsetMode.Normalized)
-            {
-                startOffset = Mathf.Clamp01(startOffset);
-                endOffset = Mathf.Clamp01(endOffset);
-
-                if (startOffset <= 0f && endOffset <= 0f) return;
-            }
-            else
-            {
-                float length = spline.GetLength();
-                if (length <= 0f) return;
-
-                startOffset = Mathf.Max(startOffset, 0f);
-                endOffset = Mathf.Max(endOffset, 0f);
-
-                if (startOffset <= 0f && endOffset <= 0f) return;
-            }
-
-            Handles.color = _raycastOffsetColor;
-            float gizmoSize = HandleUtility.GetHandleSize(_transform.position) * 0.5f;
-
-            if (offsetMode == RaycastOffsetMode.Fixed)
-            {
-                float length = spline.GetLength();
-
-                if (startOffset > 0f)
+                if (Event.current.type == EventType.Repaint) DrawPreview();
+                Transform tr = _line.transform;
+                for (int i = 0; i < count; i++)
                 {
-                    float startT = Mathf.Clamp01(startOffset / length);
-                    DrawOffsetGizmo(spline, startT, gizmoSize);
+                    Vector2 position = _line.GetPoint(i).Position;
+                    if (!float.IsFinite(position.x) || !float.IsFinite(position.y)) continue;
+                    Vector3 world = tr.TransformPoint(position);
+                    float size = HandleUtility.GetHandleSize(world);
+                    Handles.color = i == _selected ? Color.yellow : Color.white;
+                    int id = GUIUtility.GetControlID(FocusType.Passive);
+                    EditorGUI.BeginChangeCheck();
+                    Vector3 moved = DragHandle(id, world, size * (i == _selected ? 0.1f : 0.075f));
+                    if (GUIUtility.hotControl == id && _selected != i) SelectPoint(i);
+                    if (EditorGUI.EndChangeCheck())
+                    {
+                        _selected = i;
+                        Edit("Move line point", () => _line.SetPointPosition(_selected, tr.InverseTransformPoint(moved)));
+                    }
                 }
-
-                if (endOffset > 0f)
-                {
-                    float endT = Mathf.Clamp01(1f - (endOffset / length));
-                    DrawOffsetGizmo(spline, endT, gizmoSize);
-                }
-            }
-            else
-            {
-                if (startOffset > 0)
-                {
-                    float t = Mathf.Clamp01(startOffset);
-                    DrawOffsetGizmo(spline, t, gizmoSize);
-                }
-
-                if (endOffset > 0)
-                {
-                    float t = Mathf.Clamp01(1f - endOffset);
-                    DrawOffsetGizmo(spline, t, gizmoSize);
-                }
+                DrawSelectedPoint();
             }
         }
 
-        private void DrawOffsetGizmo(Spline2D spline, float t, float size)
+        private Vector3 DragHandle(int id, Vector3 world, float size)
         {
-            spline.Evaluate(t, out var localPos, out var localNormal);
-            var worldPos = _transform.TransformPoint(new Vector3(localPos.x, localPos.y, 0));
-            var worldNormal = _transform.TransformDirection(new Vector3(localNormal.x, localNormal.y, 0));
-
-            Handles.DrawLine(worldPos - worldNormal * size, worldPos + worldNormal * size, LineThickness);
+            Transform tr = _line.transform;
+            return Handles.Slider2D(id, world, tr.forward, tr.right, tr.up, size, Handles.DotHandleCap, Vector2.zero);
         }
 
-        private void DrawConnections(SerializedProperty pointsProp)
+        private void DrawPreview()
         {
-            if (pointsProp.arraySize < 2) return;
+            _line.CopySampledPointsTo(_samples);
+            if (_samples.Count < 2) return;
+            if (_preview.Length < _samples.Count) _preview = new Vector3[_samples.Count];
+            Transform tr = _line.transform;
+            for (int i = 0; i < _samples.Count; i++) _preview[i] = tr.TransformPoint(_samples[i]);
+            Handles.DrawAAPolyLine(2f, _samples.Count, _preview);
 
-            Handles.color = _lineColor;
+            if (!_line.raycastTarget || !_line.TryGetRaycastRange(out float start, out float end)) return;
+            Handles.color = Color.red;
+            if (start > 0f) DrawBoundary(start);
+            if (end < _line.Length) DrawBoundary(end);
 
-            for (var i = 0; i < pointsProp.arraySize - 1; i++)
+            void DrawBoundary(float distance)
             {
-                var p1Prop = pointsProp.GetArrayElementAtIndex(i);
-                var p2Prop = pointsProp.GetArrayElementAtIndex(i + 1);
-
-                var p1Local = (Vector3)GetFloat2(p1Prop.FindPropertyRelative("Position"));
-                var p2Local = (Vector3)GetFloat2(p2Prop.FindPropertyRelative("Position"));
-
-                var p1World = _transform.TransformPoint(p1Local);
-                var p2World = _transform.TransformPoint(p2Local);
-
-                Handles.DrawLine(p1World, p2World, LineThickness);
+                if (!_line.TryGetPointAtDistance(distance, out Vector2 position, out Vector2 normal)) return;
+                Vector3 world = tr.TransformPoint(position);
+                Vector3 offset = tr.TransformVector(normal * (_line.Thickness * 0.5f + _line.RaycastExtraThickness));
+                Handles.DrawLine(world - offset, world + offset, 2f);
             }
         }
 
-        private void DrawAndEditKnot(SerializedProperty pointsProp, int index, bool isShiftHeld)
+        private void DrawSelectedPoint()
         {
-            var knotProp = pointsProp.GetArrayElementAtIndex(index);
+            var knot = _line.GetPoint(_selected);
+            Vector2 position = knot.Position;
+            if (!float.IsFinite(position.x) || !float.IsFinite(position.y) || !float.IsFinite(knot.Rotation)) return;
 
-            var posProp = knotProp.FindPropertyRelative("Position");
-            var rotProp = knotProp.FindPropertyRelative("Rotation");
-            var tanInProp = knotProp.FindPropertyRelative("TangentIn");
-            var tanOutProp = knotProp.FindPropertyRelative("TangentOut");
-            if (posProp == null || rotProp == null || tanInProp == null || tanOutProp == null) return;
-
-            var localPos = GetFloat2(posProp);
-            var rotation = rotProp.floatValue;
-            var localTanIn = GetFloat2(tanInProp);
-            var localTanOut = GetFloat2(tanOutProp);
-
-            var knotRot = Quaternion.Euler(0, 0, rotation);
-            var worldPos = _transform.TransformPoint(localPos);
-            var handleSize = HandleUtility.GetHandleSize(worldPos);
-
-            var isTanInZero = localTanIn.sqrMagnitude < 0.0001f;
-            var isTanOutZero = localTanOut.sqrMagnitude < 0.0001f;
-
-            var posId = GUIUtility.GetControlID(FocusType.Passive);
-            var tanInId = GUIUtility.GetControlID(FocusType.Passive);
-            var tanOutId = GUIUtility.GetControlID(FocusType.Passive);
-
-            // Rotation Handle
-            Handles.color = _rotationColor;
+            Transform tr = _line.transform;
+            Vector3 world = tr.TransformPoint(position);
+            float size = HandleUtility.GetHandleSize(world);
+            Quaternion rotation = Quaternion.Euler(0, 0, knot.Rotation);
+            Handles.Label(world + Vector3.up * (size * 0.35f), $"P{_selected}");
+            Handles.color = new Color(1f, 0.55f, 0.1f);
             EditorGUI.BeginChangeCheck();
-            var currentRot = Quaternion.Euler(0, 0, rotation);
-
-            var newRot = Handles.Disc(
-                currentRot,
-                worldPos,
-                _transform.forward,
-                handleSize * 0.5f,
-                false,
-                0
-            );
-
+            Quaternion updated = Handles.Disc(tr.rotation * rotation, world, tr.forward, size * 0.45f, false, 0f);
             if (EditorGUI.EndChangeCheck())
             {
-                Undo.RecordObject(_target, "Rotate Spline Point");
-                rotProp.floatValue = newRot.eulerAngles.z;
+                float angle = (Quaternion.Inverse(tr.rotation) * updated).eulerAngles.z;
+                Edit("Rotate line point", () => _line.SetPointRotation(_selected, angle));
             }
 
-            // Position Handle
-            Handles.color = _positionColor;
-            if (!isShiftHeld)
+            DrawTangent(knot.TangentIn, true);
+            DrawTangent(knot.TangentOut, false);
+
+            void DrawTangent(Vector2 tangent, bool incoming)
             {
+                if (!float.IsFinite(tangent.x) || !float.IsFinite(tangent.y)) return;
+                int id = GUIUtility.GetControlID(FocusType.Passive);
+                bool zero = tangent == Vector2.zero;
+                // Give a collapsed tangent a pickable handle without changing its stored value.
+                Vector3 tip = zero
+                    ? world + tr.TransformVector(rotation * Vector3.right).normalized * (incoming ? -0.25f : 0.25f) * size
+                    : world + tr.TransformVector(rotation * (Vector3)tangent);
+                Handles.color = incoming ? Color.green : new Color(0.35f, 0.65f, 1f);
+                if (zero) Handles.DrawDottedLine(world, tip, 3f);
+                else Handles.DrawLine(world, tip);
                 EditorGUI.BeginChangeCheck();
-                var newWorldPos = Handles.FreeMoveHandle(
-                    posId,
-                    worldPos,
-                    handleSize * KnotHandleSize,
-                    Vector3.zero,
-                    Handles.DotHandleCap
-                );
-
-                if (EditorGUI.EndChangeCheck())
-                {
-                    Undo.RecordObject(_target, "Move Spline Point");
-                    var newLocalPos = _transform.InverseTransformPoint(newWorldPos);
-                    SetFloat2(posProp, newLocalPos);
-                }
+                Vector3 moved = DragHandle(id, tip, size * 0.065f);
+                if (!EditorGUI.EndChangeCheck()) return;
+                Vector3 local = tr.InverseTransformVector(moved - world);
+                SetTangent(incoming, Quaternion.Inverse(rotation) * local);
             }
-            else
-            {
-                Handles.DotHandleCap(
-                    posId,
-                    worldPos,
-                    Quaternion.identity,
-                    handleSize * KnotHandleSize,
-                    EventType.Repaint
-                );
-            }
-
-            // Tangent Handles
-            if (isShiftHeld)
-            {
-                Vector3 worldTanInPos, worldTanOutPos;
-                float tanInSize, tanOutSize;
-
-                if (isTanInZero)
-                {
-                    worldTanInPos =
-                        _transform.TransformPoint(localPos + (Vector2.left * (handleSize * ZeroTangentOffset)));
-                    tanInSize = handleSize * TangentHandleSize * ZeroTangentSizeFactor;
-                }
-                else
-                {
-                    worldTanInPos = _transform.TransformPoint(localPos + (Vector2)(knotRot * localTanIn));
-                    tanInSize = handleSize * TangentHandleSize;
-                }
-
-                if (isTanOutZero)
-                {
-                    worldTanOutPos =
-                        _transform.TransformPoint(localPos + (Vector2.right * (handleSize * ZeroTangentOffset)));
-                    tanOutSize = handleSize * TangentHandleSize * ZeroTangentSizeFactor;
-                }
-                else
-                {
-                    worldTanOutPos = _transform.TransformPoint(localPos + (Vector2)(knotRot * localTanOut));
-                    tanOutSize = handleSize * TangentHandleSize;
-                }
-
-                Handles.color = _tangentInColor;
-                Handles.DrawLine(worldPos, worldTanInPos);
-
-                Handles.color = _tangentOutColor;
-                Handles.DrawLine(worldPos, worldTanOutPos);
-
-                // Tangent IN
-                Handles.color = _tangentInColor;
-                EditorGUI.BeginChangeCheck();
-                var newWorldTanIn = Handles.FreeMoveHandle(
-                    tanInId,
-                    worldTanInPos,
-                    tanInSize,
-                    Vector3.zero,
-                    Handles.DotHandleCap
-                );
-                if (EditorGUI.EndChangeCheck())
-                {
-                    Undo.RecordObject(_target, "Edit Tangent In");
-                    var newLocalPoint = _transform.InverseTransformPoint(newWorldTanIn);
-                    var diff = (Vector2)newLocalPoint - localPos;
-                    Vector2 rotatedDiff = Quaternion.Inverse(knotRot) * diff;
-                    SetFloat2(tanInProp, rotatedDiff);
-                    if (_tangentMode == TangentMode.Mirror)
-                    {
-                        // Mirror the out tangent
-                        SetFloat2(tanOutProp, -rotatedDiff);
-                    }
-                }
-
-                // Tangent OUT
-                Handles.color = _tangentOutColor;
-                EditorGUI.BeginChangeCheck();
-                var newWorldTanOut = Handles.FreeMoveHandle(
-                    tanOutId,
-                    worldTanOutPos,
-                    tanOutSize,
-                    Vector3.zero,
-                    Handles.DotHandleCap
-                );
-                if (EditorGUI.EndChangeCheck())
-                {
-                    Undo.RecordObject(_target, "Edit Tangent Out");
-                    var newLocalPoint = _transform.InverseTransformPoint(newWorldTanOut);
-                    var diff = (Vector2)newLocalPoint - localPos;
-                    Vector2 rotatedDiff = Quaternion.Inverse(knotRot) * diff;
-                    SetFloat2(tanOutProp, rotatedDiff);
-                    if (_tangentMode == TangentMode.Mirror)
-                    {
-                        // Mirror the in tangent
-                        SetFloat2(tanInProp, -rotatedDiff);
-                    }
-                }
-            }
-            else
-            {
-                if (!isTanInZero)
-                {
-                    var worldTanInPos = _transform.TransformPoint(localPos + (Vector2)(knotRot * localTanIn));
-                    Handles.color = _tangentInColor;
-                    Handles.DrawLine(worldPos, worldTanInPos);
-                }
-
-                if (!isTanOutZero)
-                {
-                    var worldTanOutPos = _transform.TransformPoint(localPos + (Vector2)(knotRot * localTanOut));
-                    Handles.color = _tangentOutColor;
-                    Handles.DrawLine(worldPos, worldTanOutPos);
-                }
-            }
-
-            Handles.Label(worldPos + Vector3.up * (handleSize * 0.2f), $"P{index}");
-        }
-
-        private static Vector2 GetFloat2(SerializedProperty prop)
-        {
-            if (prop == null) return Vector2.zero;
-            var x = prop.FindPropertyRelative("x").floatValue;
-            var y = prop.FindPropertyRelative("y").floatValue;
-            return new Vector2(x, y);
-        }
-
-        private static void SetFloat2(SerializedProperty prop, Vector2 value)
-        {
-            if (prop == null) return;
-            prop.FindPropertyRelative("x").floatValue = value.x;
-            prop.FindPropertyRelative("y").floatValue = value.y;
         }
     }
 }
