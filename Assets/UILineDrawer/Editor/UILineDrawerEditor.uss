@@ -1,0 +1,33 @@
+.line-inspector .line-section {
+    margin-top: 5px;
+    margin-bottom: 2px;
+}
+
+.line-inspector .line-section > .unity-foldout__toggle > .unity-toggle__input > .unity-toggle__text {
+    -unity-font-style: bold;
+}
+
+.line-inspector .line-row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: 2px;
+    margin-bottom: 2px;
+}
+
+.line-inspector .line-row > Button {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 62px;
+}
+
+.line-inspector .line-note {
+    white-space: normal;
+    margin-left: 3px;
+    margin-top: 3px;
+    margin-bottom: 3px;
+    opacity: 0.8;
+}
+
+.line-inspector .line-hidden {
+    display: none;
+}
